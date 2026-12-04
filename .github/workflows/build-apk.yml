@@ -1,1 +1,49 @@
+name: Build Signed Android APK
 
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+env:
+  GODOT_VERSION: 4.3
+
+jobs:
+  build-android:
+    runs-on: ubuntu-24.04
+    container:
+      image: barichello/godot-ci:4.3
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Set up export templates
+        run: |
+          mkdir -v -p ~/.local/share/godot/export_templates/
+          mkdir -v -p ~/.config/
+          mv /root/.config/godot ~/.config/godot
+          mv /root/.local/share/godot/export_templates/${GODOT_VERSION}.stable ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable
+
+      - name: Decode release keystore
+        run: |
+          mkdir -p android
+          echo "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" | base64 -d > android/release.keystore
+
+      - name: Inject signing config into export_presets.cfg
+        run: |
+          sed -i 's#keystore/release=".*"#keystore/release="android/release.keystore"#' export_presets.cfg
+          sed -i 's#keystore/release_user=".*"#keystore/release_user="${{ secrets.RELEASE_KEYSTORE_USER }}"#' export_presets.cfg
+          sed -i 's#keystore/release_password=".*"#keystore/release_password="${{ secrets.RELEASE_KEYSTORE_PASSWORD }}"#' export_presets.cfg
+
+      - name: Export signed APK
+        run: |
+          mkdir -v -p build
+          godot --headless --verbose --export-release "Android" build/TheLastHunter.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TheLastHunter-apk
+          path: build/TheLastHunter.apk
