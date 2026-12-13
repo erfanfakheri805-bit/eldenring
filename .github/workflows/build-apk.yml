@@ -1,49 +1,178 @@
-name: Build Signed Android APK
+name: Build Android APK
 
+# Runs on every push, and can be started by hand:
+# Actions tab -> "Build Android APK" -> Run workflow.
 on:
   push:
-    branches: [ main ]
   workflow_dispatch:
 
+concurrency:
+  group: build-android-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
-  GODOT_VERSION: 4.3
+  GODOT_VERSION: "4.3"
 
 jobs:
   build-android:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     container:
       image: barichello/godot-ci:4.3
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          lfs: true
 
-      - name: Set up export templates
+      - name: Set up Godot export templates
+        shell: bash
         run: |
           mkdir -v -p ~/.local/share/godot/export_templates/
           mkdir -v -p ~/.config/
           mv /root/.config/godot ~/.config/godot
           mv /root/.local/share/godot/export_templates/${GODOT_VERSION}.stable ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable
 
-      - name: Decode release keystore
+      # Runs the game headless for a few simulated seconds (movement, dodge,
+      # attacks, enemy AI, death). Any GDScript error fails the build here
+      # instead of showing up as a black screen on the phone.
+      - name: Smoke test (run the game headless)
+        shell: bash
         run: |
-          mkdir -p android
-          echo "${{ secrets.RELEASE_KEYSTORE_BASE64 }}" | base64 -d > android/release.keystore
+          set +e
+          timeout 120 godot --headless --path . --import > import.log 2>&1
+          timeout 240 godot --headless --path . --fixed-fps 60 --quit-after 4000 -- --smoke > smoke.log 2>&1
+          code=$?
+          set -e
+          echo "----- import log -----"; cat import.log
+          echo "----- smoke log -----"; cat smoke.log
+          echo "godot exit code: $code"
+          if grep -q -E "SCRIPT ERROR|Parse Error|Failed to load script|SMOKE: FAIL" import.log smoke.log; then
+            echo "::error title=Game script error::A game script has an error (see the log above). Copy that log and send it to the developer."
+            exit 1
+          fi
+          if ! grep -q "SMOKE: DONE" smoke.log; then
+            echo "::error title=Smoke test did not finish::The automated test did not reach its end (exit code $code). See the log above."
+            exit 1
+          fi
 
-      - name: Inject signing config into export_presets.cfg
+      # All three secrets set  -> signed RELEASE build
+      # No secret set at all   -> DEBUG-signed APK (still installable), with a warning
+      # Only some secrets set  -> stop with a clear message
+      - name: Check signing secrets
+        id: signing
+        shell: bash
+        env:
+          KS_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          KS_USER: ${{ secrets.RELEASE_KEYSTORE_USER }}
+          KS_PASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
         run: |
-          sed -i 's#keystore/release=".*"#keystore/release="android/release.keystore"#' export_presets.cfg
-          sed -i 's#keystore/release_user=".*"#keystore/release_user="${{ secrets.RELEASE_KEYSTORE_USER }}"#' export_presets.cfg
-          sed -i 's#keystore/release_password=".*"#keystore/release_password="${{ secrets.RELEASE_KEYSTORE_PASSWORD }}"#' export_presets.cfg
+          missing=()
+          [ -n "$KS_B64" ]  || missing+=("RELEASE_KEYSTORE_BASE64")
+          [ -n "$KS_USER" ] || missing+=("RELEASE_KEYSTORE_USER")
+          [ -n "$KS_PASS" ] || missing+=("RELEASE_KEYSTORE_PASSWORD")
 
-      - name: Export signed APK
+          if [ "${#missing[@]}" -eq 3 ]; then
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+            echo "::warning title=No signing secrets::No signing secrets found, so this build is DEBUG-signed (fine for testing on your phone). To get a release-signed APK add RELEASE_KEYSTORE_BASE64, RELEASE_KEYSTORE_USER and RELEASE_KEYSTORE_PASSWORD under Settings > Secrets and variables > Actions > Repository secrets. هر سه Secret رو اضافه کن (مقدارها توی GITHUB_SECRETS.txt هست)."
+          elif [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error title=Signing secrets incomplete::Missing: ${missing[*]}. Add all three secrets (names are case-sensitive) under Settings > Secrets and variables > Actions > Repository secrets, or remove all three to get a debug-signed APK."
+            exit 1
+          else
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+            echo "All three signing secrets found - building a release-signed APK."
+          fi
+
+      - name: Export signed release APK
+        if: steps.signing.outputs.mode == 'release'
+        shell: bash
+        env:
+          KS_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          KS_USER: ${{ secrets.RELEASE_KEYSTORE_USER }}
+          KS_PASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
         run: |
-          mkdir -v -p build
-          godot --headless --verbose --export-release "Android" build/TheLastHunter.apk
+          # The keystore lives outside the repo folder so it can never end up in the APK or in git.
+          KS_PATH="$RUNNER_TEMP/release.keystore"
+          printf '%s' "$KS_B64" | tr -d ' \r\n\t' | base64 -d > "$KS_PATH" || true
+          if [ ! -s "$KS_PATH" ]; then
+            echo "::error title=Keystore secret is not valid::RELEASE_KEYSTORE_BASE64 did not decode to a keystore file. Re-copy the full value (one long line) from GITHUB_SECRETS.txt."
+            exit 1
+          fi
 
-      - name: Upload APK artifact
+          # The values are written into a quoted string in export_presets.cfg, so these two characters are not allowed.
+          case "$KS_USER$KS_PASS" in
+            *\"*|*\\*)
+              echo "::error title=Unsupported character::RELEASE_KEYSTORE_USER and RELEASE_KEYSTORE_PASSWORD must not contain a double quote or a backslash."
+              exit 1
+              ;;
+          esac
+
+          if command -v keytool > /dev/null 2>&1; then
+            if ! keytool -list -keystore "$KS_PATH" -storepass "$KS_PASS" -alias "$KS_USER" > /dev/null 2>&1; then
+              echo "::error title=Keystore check failed::Could not open the keystore with that password and alias. Check RELEASE_KEYSTORE_USER (the alias) and RELEASE_KEYSTORE_PASSWORD."
+              exit 1
+            fi
+            echo "Keystore opens correctly and contains alias '$KS_USER'."
+          else
+            echo "keytool not found - skipping the keystore check."
+          fi
+
+          # Replace any existing release keystore lines and insert fresh ones right after [preset.0.options].
+          KS_PATH="$KS_PATH" awk '
+            BEGIN { path = ENVIRON["KS_PATH"]; user = ENVIRON["KS_USER"]; pass = ENVIRON["KS_PASS"] }
+            /^keystore\/release=/ || /^keystore\/release_user=/ || /^keystore\/release_password=/ { next }
+            { print }
+            /^\[preset\.0\.options\]/ {
+              printf "keystore/release=\"%s\"\n", path
+              printf "keystore/release_user=\"%s\"\n", user
+              printf "keystore/release_password=\"%s\"\n", pass
+            }
+          ' export_presets.cfg > export_presets.cfg.new
+          mv export_presets.cfg.new export_presets.cfg
+          if [ "$(grep -c -E '^keystore/release(_user|_password)?=' export_presets.cfg)" -ne 3 ]; then
+            echo "::error title=export_presets.cfg problem::Could not find the [preset.0.options] section in export_presets.cfg."
+            exit 1
+          fi
+
+          mkdir -p build
+          godot --headless --verbose --export-release "Android" build/TheLastHunter-release.apk
+          test -s build/TheLastHunter-release.apk
+
+      - name: Export debug APK
+        if: steps.signing.outputs.mode == 'debug'
+        shell: bash
+        run: |
+          mkdir -p build
+          godot --headless --verbose --export-debug "Android" build/TheLastHunter-debug.apk
+          test -s build/TheLastHunter-debug.apk
+
+      # Informational only: prints which certificate signed the APK.
+      - name: Show APK signature
+        if: steps.signing.outputs.mode == 'release'
+        shell: bash
+        run: |
+          APKSIGNER="$(find "${ANDROID_HOME:-/nonexistent}" "${ANDROID_SDK_ROOT:-/nonexistent}" /usr/lib/android-sdk /opt/android-sdk -type f -name apksigner 2> /dev/null | sort | tail -n 1 || true)"
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose --print-certs build/TheLastHunter-release.apk || echo "::warning title=apksigner::apksigner could not verify the APK."
+          else
+            echo "apksigner not found - skipping the signature printout."
+          fi
+
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: TheLastHunter-apk
-          path: build/TheLastHunter.apk
+          name: TheLastHunter-apk-${{ steps.signing.outputs.mode }}
+          path: build/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Summary
+        shell: bash
+        env:
+          MODE: ${{ steps.signing.outputs.mode }}
+        run: |
+          {
+            echo "## The Last Hunter - APK ready"
+            echo
+            echo "- Signing: **${MODE}**"
+            echo "- Download it from the **Artifacts** section at the bottom of this page (it is a .zip - unzip it to get the .apk)."
+          } >> "$GITHUB_STEP_SUMMARY"
