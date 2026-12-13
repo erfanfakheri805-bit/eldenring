@@ -1,62 +1,70 @@
-# THE LAST HUNTER — Playable Vertical Slice
+# THE LAST HUNTER — نسخه اولیه قابل‌بازی (Godot 4.3)
 
-A real, running Godot 4 project: third-person movement, a basic follow
-camera, touch controls, and three placeholder enemies ("The Lost") with a
-simple Idle → Chase → Attack AI. Capsule shapes stand in for Kael and the
-enemies — no 3D art exists yet; see the full design document for what those
-should eventually become.
+نمونه اولیه (Vertical Slice) یک بازی اکشن سوم‌شخص: Kael در برابر سه دشمن «The Lost».
+مدل سه‌بعدی، انیمیشن و صدای واقعی هنوز وجود ندارد؛ Kael و دشمن‌ها کپسول (Placeholder) هستند.
 
-**Honesty check:** this was written without a Godot install available to
-test it in, so treat it as a strong first draft, not a guaranteed
-one-shot build. Likely rough edges are listed under Troubleshooting.
+## کنترل
 
-## Try it locally
-1. Install [Godot 4.3](https://godotengine.org/download) (standard build).
-2. Open this folder as a project (point Godot at `project.godot`).
-3. Press Play. Drag on the left half of the screen to move; the buttons on
-   the right are Attack and Dodge.
+| | موبایل | کیبورد (تست روی کامپیوتر) |
+|---|---|---|
+| حرکت | نیمه چپ صفحه: جوی‌استیک شناور | WASD / فلش‌ها |
+| چرخش دوربین | نیمه راست صفحه: کشیدن انگشت | Q / E |
+| ضربه | دکمه ATTACK | J یا Space |
+| جاخالی (Dodge) | دکمه DODGE | K یا Shift |
 
-## Build a signed APK via GitHub Actions
-1. Push this project to a GitHub repo (project.godot at the repo root).
-2. Generate a release keystore if you don't already have one:
-   ```
-   keytool -genkeypair -v -keystore release.keystore -alias thelasthunter -keyalg RSA -keysize 2048 -validity 10000
-   ```
-3. Base64-encode it:
-   - Linux/macOS: `base64 release.keystore -w 0`
-   - Windows: run the same command from Git Bash
-4. In the repo: **Settings → Secrets and variables → Actions**, add three
-   repository secrets:
-   - `RELEASE_KEYSTORE_BASE64` — the output of step 3
-   - `RELEASE_KEYSTORE_USER` — the alias you chose (`thelasthunter` above)
-   - `RELEASE_KEYSTORE_PASSWORD` — the password you set when generating it
-5. Push to `main`, or trigger it manually from the **Actions** tab
-   ("Build Signed Android APK" → Run workflow).
-6. When the run finishes, open it and download `TheLastHunter-apk` from
-   **Artifacts**.
+- حرکت و دکمه‌ها هم‌زمان کار می‌کنند (چندلمسی).
+- دشمن قبل از ضربه ۰.۵ ثانیه نارنجی می‌شود. همان لحظه Dodge کنی، ضربه به تو نمی‌خورد (در Dodge آسیب‌ناپذیری).
+- ضربه به دشمن او را عقب می‌اندازد و گیج می‌کند. با ۲ ضربه می‌میرد.
+- اگر Kael بمیرد: «YOU DIED» → یک بار لمس کن تا دوباره شروع شود.
 
-## Troubleshooting a first run
-- **"Invalid Android SDK path" / missing build-tools:** the `barichello/godot-ci`
-  image is supposed to have this pre-configured. If it still errors, make
-  sure the image tag and `GODOT_VERSION` in the workflow match exactly.
-- **Export fails on a missing/invalid option in `export_presets.cfg`:** the
-  included file is a minimal starting preset, not a full export of every
-  possible field. Easiest fix — open the project once in the real Godot
-  editor, go to Project → Export → Android, click "Export Project" once
-  (it rewrites the file with every current field filled in), commit that,
-  and re-run the workflow.
-- **Signing fields not taking effect:** confirm `export_presets.cfg` still
-  has the three empty `keystore/release*` lines — some Godot editor
-  versions drop them if you open the Export dialog without a keystore
-  configured. Re-add them by hand if that happens.
-- **Keystore password has special characters:** the CI step inserts it
-  into a `sed` command; characters like `#` or `&` can break that. Simplest
-  fix is a password without symbols, or ask for the workflow step to be
-  adjusted to avoid `sed` entirely.
+## گرفتن APK از GitHub (بدون نصب چیزی روی کامپیوتر)
 
-## What's next
-This matches §14 of the full design document (the MVP slice) at its very
-first, "hello world" stage — movement, one enemy type, basic combat. Natural
-next steps: a real hitbox/hurtbox system (§4 of the design doc) instead of
-attack-range checks, swapping the capsules for real character art, and the
-first mini-boss (The Hollow Huntsman).
+1. زیپ را Extract کن. در صفحه‌ی ریپو روی **Add file → Upload files** بزن و همه‌ی چیزهای **داخل** پوشه‌ی Extract‌شده را (نه خود پوشه را) بکش توی صفحه. پوشه‌ی `.github` هم باید جزو آن‌ها باشد (در مک با Cmd+Shift+. پوشه‌های مخفی نمایان می‌شوند). بعد **Commit changes** را بزن. فایل‌های هم‌نامِ قبلی عوض می‌شوند.
+2. ساخت APK خودکار شروع می‌شود: تب **Actions** → بالاترین Run را باز کن و چند دقیقه صبر کن تا سبز شود. (ساخت دستی: Actions → «Build Android APK» → Run workflow.)
+3. پایین صفحه‌ی همان Run، بخش **Artifacts**: فایل `TheLastHunter-apk-...` را دانلود کن، از حالت zip دربیاور و `.apk` را روی گوشی نصب کن (اجازه‌ی «نصب از منبع ناشناس» لازم است؛ اگر Play Protect هشدار داد، Install anyway).
+
+## امضای APK
+
+- **بدون هیچ تنظیمی (حالت پیش‌فرض):** APK با کلید debug امضا می‌شود. روی هر گوشی نصب می‌شود و برای تست بازی کافی است. در صفحه‌ی Run یک هشدار زرد می‌بینی؛ طبیعی است.
+- **APK امضاشده‌ی Release با کلید خودت (اختیاری):** سه Secret بساز: Settings → Secrets and variables → Actions → New repository secret
+  - `RELEASE_KEYSTORE_BASE64`
+  - `RELEASE_KEYSTORE_USER`
+  - `RELEASE_KEYSTORE_PASSWORD`
+
+  مقدارها در فایل `GITHUB_SECRETS.txt` است (جدا از این زیپ به دستت رسیده؛ عمداً داخل ریپو نیست، چون رمز کلید نباید در ریپو باشد). اسم‌ها حساس به حروف بزرگ و کوچک‌اند و باید در **Repository secrets** ساخته شوند. بعد از ساختنشان یک بار دیگر Run workflow را بزن؛ اسم Artifact می‌شود `TheLastHunter-apk-release`.
+- اگر فقط بعضی از Secretها را بگذاری، Build خطا می‌دهد و اسم Secretهای کم را می‌نویسد.
+
+## این Workflow چه می‌کند
+
+1. بازی را چند ثانیه بدون صفحه نمایش (headless) اجرا می‌کند و حرکت، Dodge، حمله، AI دشمن و مرگ را تست می‌کند. هر خطای اسکریپت همان‌جا Build را قرمز می‌کند، به‌جای این‌که روی گوشی صفحه سیاه ببینی.
+2. وضعیت Secretها را چک می‌کند (release / debug).
+3. اگر Secretها هست، کلید را باز می‌کند و بررسی می‌کند با رمز و Alias درست باز می‌شود.
+4. APK را Export و امضا می‌کند.
+
+## اگر Build قرمز شد
+
+- روی Run قرمز کلیک کن، مرحله‌ی قرمز را باز کن و متن خطا (خط‌های `::error` یا `SCRIPT ERROR`) را برای من بفرست.
+- `Keystore check failed`: رمز یا Alias اشتباه است؛ دوباره از `GITHUB_SECRETS.txt` کپی کن (بدون فاصله اضافه).
+- `Signing secrets incomplete`: یکی از سه Secret ساخته نشده یا اسمش غلط است.
+- Secretها را در بخش Repository secrets بساز، نه Environment secrets یا Variables.
+
+## امنیت
+
+- فایل `.keystore` و `GITHUB_SECRETS.txt` را هرگز در ریپو آپلود نکن (`.gitignore` جلوی بعضی از این اشتباه‌ها را می‌گیرد، ولی آپلود دستی را نه).
+- از فایل `.keystore` یک نسخه پشتیبان نگه دار. بدون آن نمی‌توانی نسخه بعدی همین اپ را روی همان نصب قبلی آپدیت کنی.
+- این کلید برای تست و نصب مستقیم است. برای انتشار در Google Play بهتر است بعداً کلید خودت را بسازی یا از Play App Signing استفاده کنی.
+
+## ساختار
+
+```
+project.godot            تنظیمات (رندر GL Compatibility برای سازگاری با بیشتر گوشی‌ها، افقی)
+export_presets.cfg       تنظیمات خروجی Android
+scenes/Main.tscn         صحنه اصلی (فقط اسکریپت Main را صدا می‌زند)
+scripts/Main.gd          ساخت محیط، HUD، ساخت بازیکن و دشمن‌ها، تست خودکار (--smoke)
+scripts/Player.gd        Kael: حرکت نسبت به دوربین، Dodge، حمله، دوربین چرخشی
+scripts/Enemy.gd         The Lost: Idle → Chase → Windup → Recover، Stun، مرگ
+scripts/MobileInput.gd   ورودی لمسی چندانگشتی + کیبورد (Autoload)
+.github/workflows/       ساخت APK
+```
+
+مرحله بعد (طبق سند طراحی): سیستم Hitbox/Hurtbox واقعی، جایگزین‌کردن کپسول‌ها با مدل، اولین مینی‌باس (The Hollow Huntsman).
