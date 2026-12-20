@@ -32,15 +32,19 @@ jobs:
           mv /root/.config/godot ~/.config/godot
           mv /root/.local/share/godot/export_templates/${GODOT_VERSION}.stable ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable
 
-      # Runs the game headless for a few simulated seconds (movement, dodge,
-      # attacks, enemy AI, death). Any GDScript error fails the build here
-      # instead of showing up as a black screen on the phone.
+      # Runs the game headless for about a minute of simulated play: a new game with its intro cutscene,
+      # walking, combat, levelling, saving and loading, quests, every menu page, fast travel, both boss
+      # fights and the ending, dying and respawning, and the way back to the title screen. A GDScript error
+      # is reported here, but the APK is still built so you always get something to install; the run is
+      # marked as failed at the very end and the logs are attached as an artifact.
       - name: Smoke test (run the game headless)
+        id: smoke
+        continue-on-error: true
         shell: bash
         run: |
           set +e
           timeout 120 godot --headless --path . --import > import.log 2>&1
-          timeout 240 godot --headless --path . --fixed-fps 60 --quit-after 4000 -- --smoke > smoke.log 2>&1
+          timeout 420 godot --headless --path . --fixed-fps 60 --quit-after 7000 -- --smoke > smoke.log 2>&1
           code=$?
           set -e
           echo "----- import log -----"; cat import.log
@@ -165,14 +169,37 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Upload test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: TheLastHunter-test-logs
+          path: |
+            import.log
+            smoke.log
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Summary
         shell: bash
         env:
           MODE: ${{ steps.signing.outputs.mode }}
+          SMOKE: ${{ steps.smoke.outcome }}
         run: |
           {
             echo "## The Last Hunter - APK ready"
             echo
             echo "- Signing: **${MODE}**"
+            echo "- Automated game test: **${SMOKE}**"
             echo "- Download it from the **Artifacts** section at the bottom of this page (it is a .zip - unzip it to get the .apk)."
+            if [ "$SMOKE" != "success" ]; then
+              echo "- The automated test found a problem. The APK was still built, but open the **Smoke test** step above (or download the **TheLastHunter-test-logs** artifact) and send that log to the developer."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fail the run if the smoke test failed
+        if: steps.smoke.outcome == 'failure'
+        shell: bash
+        run: |
+          echo "::error title=Smoke test failed::The APK was built (see Artifacts) but the automated game test found a script error. Open the Smoke test step or download TheLastHunter-test-logs and send the log to the developer."
+          exit 1
