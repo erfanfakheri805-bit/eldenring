@@ -1,0 +1,16 @@
+# Godot
+.godot/
+.import/
+build/
+*.translation
+
+# Signing material - never commit these
+*.keystore
+*.jks
+*.b64
+GITHUB_SECRETS*.txt
+
+# CI helper logs
+import.log
+smoke.log
+export_presets.cfg.new
