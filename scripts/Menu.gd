@@ -27,12 +27,18 @@ const M_ENDING: int = 4
 const HUB_PAUSE: int = 0
 const HUB_LANTERN: int = 1
 
+## Android also sends a mouse copy of every touch (flagged with this device id), and that copy can arrive BEFORE the
+## touch itself. Counting both locked the menus on their first tap, so the copies are ignored.
+const EMULATED_DEVICE: int = -1
+## A press that never got its release (app switched away, touch cancelled) is forgotten after this long.
+const PRESS_STALE_MS: int = 1500
+
 const MAP_CELLS: int = 72
 const TYPE_SPEED: float = 55.0
 const LANTERN_DELAY: float = 0.8
 const TRAVEL_OUT: float = 0.45
 const TRAVEL_IN: float = 0.7
-const VERSION_TEXT: String = "v0.4.0"
+const VERSION_TEXT: String = "v0.4.1"
 
 const PAUSE_ITEMS: Array = [
 	["resume", "RESUME"], ["status", "STATUS"], ["quests", "QUESTS"],
@@ -90,7 +96,8 @@ var _hits: Array = []
 var _press_id: String = ""
 var _press_index: int = -2
 var _drag_id: String = ""
-var _last_touch_ms: int = -100000
+var _press_ms: int = 0
+var _touch_seen: bool = false
 
 var _lantern_wait: float = -1.0
 var _pending_lantern: String = ""
@@ -372,43 +379,62 @@ func _tick_travel(delta: float) -> void:
 
 func _input(event: InputEvent) -> void:
 	if _mode == M_NONE:
+		if _press_index != -2:
+			_forget_press()
 		return
 	if event is InputEventScreenTouch:
 		var st: InputEventScreenTouch = event as InputEventScreenTouch
-		_last_touch_ms = Time.get_ticks_msec()
+		_touch_seen = true
+		_adopt_touch(st.index)
 		if st.pressed:
 			_press(st.position, st.index)
 		else:
 			_release(st.position, st.index)
 	elif event is InputEventScreenDrag:
 		var sd: InputEventScreenDrag = event as InputEventScreenDrag
-		_last_touch_ms = Time.get_ticks_msec()
+		_touch_seen = true
+		_adopt_touch(sd.index)
 		_drag(sd.position, sd.index)
 	elif event is InputEventMouseButton:
 		var mb: InputEventMouseButton = event as InputEventMouseButton
-		if mb.button_index != MOUSE_BUTTON_LEFT:
-			return
-		if Time.get_ticks_msec() - _last_touch_ms < 700:
-			return  # the emulated mouse event that follows a touch
+		if mb.button_index != MOUSE_BUTTON_LEFT or mb.device == EMULATED_DEVICE or _touch_seen:
+			return  # not a real mouse: the copy of a touch (the touch itself does the work)
 		if mb.pressed:
 			_press(mb.position, -1)
 		else:
 			_release(mb.position, -1)
 	elif event is InputEventMouseMotion:
-		if Time.get_ticks_msec() - _last_touch_ms < 700:
-			return
 		var mm: InputEventMouseMotion = event as InputEventMouseMotion
+		if mm.device == EMULATED_DEVICE or _touch_seen:
+			return
 		_drag(mm.position, -1)
+
+
+## A mouse press that came first and was then followed by the touch it was copied from belongs to that finger.
+func _adopt_touch(index: int) -> void:
+	if _press_index == -1:
+		_press_index = index
 
 
 func _blocked() -> bool:
 	return busy or _travel_phase != 0 or _lantern_wait > 0.0
 
 
+func _forget_press() -> void:
+	_press_index = -2
+	_press_id = ""
+	_drag_id = ""
+
+
 func _press(pos: Vector2, idx: int) -> void:
-	if _press_index != -2 or _blocked():
+	if _press_index != -2:
+		if Time.get_ticks_msec() - _press_ms < PRESS_STALE_MS:
+			return
+		_forget_press()
+	if _blocked():
 		return
 	_press_index = idx
+	_press_ms = Time.get_ticks_msec()
 	_press_id = _hit_at(pos)
 	if _press_id.begins_with("slider:"):
 		_drag_id = _press_id
@@ -450,6 +476,15 @@ func _hit_at(pos: Vector2) -> String:
 		if UI.in_rect(pos, r):
 			return str(h["id"])
 	return ""
+
+
+## Centre of a button that is on screen right now (the automated test taps it), or (-1, -1).
+func hit_center(id: String) -> Vector2:
+	var info: Dictionary = _hit_info(id)
+	if info.is_empty():
+		return Vector2(-1.0, -1.0)
+	var r: Rect2 = info["rect"]
+	return r.position + r.size * 0.5
 
 
 func _hit_info(id: String) -> Dictionary:

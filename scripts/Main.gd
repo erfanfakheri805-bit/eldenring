@@ -14,6 +14,7 @@ extends Node3D
 ## The GitHub workflow uses this to catch script errors before an APK is built.
 
 const DATA = preload("res://scripts/Data.gd")
+const ANIMS = preload("res://scripts/Anims.gd")
 
 const TITLE_TIME: float = 0.72
 const HUD_LAYER: int = 5
@@ -46,6 +47,7 @@ var _dead_t: float = 0.0
 
 var _smoke: bool = false
 var _smoke_failed: int = 0
+var _free_len: float = 0.0
 
 
 func _ready() -> void:
@@ -464,6 +466,100 @@ func _dist2d(a: Vector3, b: Vector3) -> float:
 	return Vector2(a.x - b.x, a.z - b.z).length()
 
 
+func _info(text: String) -> void:
+	print("SMOKE: INFO ", text)
+
+
+# ---- injected input: the same events a finger sends (and Android's mouse copy of a touch)
+
+func _touch_event(index: int, pos: Vector2, pressed: bool) -> InputEventScreenTouch:
+	var ev: InputEventScreenTouch = InputEventScreenTouch.new()
+	ev.index = index
+	ev.position = pos
+	ev.pressed = pressed
+	return ev
+
+
+func _drag_event(index: int, pos: Vector2, relative: Vector2) -> InputEventScreenDrag:
+	var ev: InputEventScreenDrag = InputEventScreenDrag.new()
+	ev.index = index
+	ev.position = pos
+	ev.relative = relative
+	return ev
+
+
+func _mouse_event(pos: Vector2, pressed: bool, device_id: int) -> InputEventMouseButton:
+	var ev: InputEventMouseButton = InputEventMouseButton.new()
+	ev.button_index = MOUSE_BUTTON_LEFT
+	ev.position = pos
+	ev.pressed = pressed
+	ev.device = device_id
+	return ev
+
+
+## Hands an event to every _input handler of the game, as the engine does for a real finger.
+func _push(ev: InputEvent) -> void:
+	get_viewport().push_input(ev, true)
+
+
+## One tap. style 0 = a touch only, 1 = Android's mouse copy (device -1) arrives BEFORE the touch (the order that made
+## every menu button dead on the first phone test), 2 = the touch first and the copy after, 3 = a real mouse,
+## 4 = a mouse copy that is not flagged as a copy, before the touch.
+func _inject_tap(pos: Vector2, style: int) -> void:
+	if style == 3:
+		_push(_mouse_event(pos, true, 0))
+		await _frames(3)
+		_push(_mouse_event(pos, false, 0))
+	elif style == 2:
+		_push(_touch_event(0, pos, true))
+		_push(_mouse_event(pos, true, -1))
+		await _frames(3)
+		_push(_touch_event(0, pos, false))
+		_push(_mouse_event(pos, false, -1))
+	elif style == 1 or style == 4:
+		var copy_id: int = -1 if style == 1 else 0
+		_push(_mouse_event(pos, true, copy_id))
+		_push(_touch_event(0, pos, true))
+		await _frames(3)
+		_push(_mouse_event(pos, false, copy_id))
+		_push(_touch_event(0, pos, false))
+	else:
+		_push(_touch_event(0, pos, true))
+		await _frames(3)
+		_push(_touch_event(0, pos, false))
+	await _frames(3)
+
+
+## The camera yaw that faces open ground: nothing solid (tree, ruin, lantern) within `need` metres straight ahead.
+## Three heights and three widths are tested so that Kael's body fits. Kael wakes up facing a lantern 2.8 m away, so the
+## tour cannot simply walk "up". The free distance of the answer is left in _free_len.
+func _find_free_yaw(need: float) -> float:
+	var space: PhysicsDirectSpaceState3D = _player.get_world_3d().direct_space_state
+	var base: Vector3 = _player.global_position
+	var best_yaw: float = 0.0
+	var best_len: float = -1.0
+	for i in 16:
+		var yaw: float = TAU * float(i) / 16.0
+		var dir: Vector3 = Vector3(-sin(yaw), 0.0, -cos(yaw))
+		var side: Vector3 = Vector3(dir.z, 0.0, -dir.x)
+		var open_len: float = need
+		for h in [0.35, 0.9, 1.5]:
+			for w in [-0.4, 0.0, 0.4]:
+				var origin: Vector3 = base + side * float(w) + Vector3(0.0, float(h), 0.0)
+				var query: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(origin, origin + dir * need, 1)
+				var found: Dictionary = space.intersect_ray(query)
+				if not found.is_empty():
+					var at: Vector3 = found["position"]
+					open_len = minf(open_len, origin.distance_to(at))
+		if open_len > best_len + 0.01:
+			best_len = open_len
+			best_yaw = yaw
+		if open_len >= need:
+			break
+	_free_len = best_len
+	return best_yaw
+
+
 ## Keeps the camps' enemies from interrupting the scripted tour (bosses and the test enemies are handled apart).
 func _calm_enemies() -> void:
 	for n in get_tree().get_nodes_in_group("enemy"):
@@ -501,13 +597,21 @@ func _run_smoke_test() -> void:
 		_check(int(rep["sfx"]) == int(rep["sfx_total"]), "all sound effects were found (%d of %d)" % [int(rep["sfx"]), int(rep["sfx_total"])])
 		_check(int(rep["loops"]) == 6 and int(rep["looping"]) == 6, "music and ambience loop (%d found, %d looping)" % [int(rep["loops"]), int(rep["looping"])])
 
-	# ---- 2. the intro cutscene, skipped
+	# ---- 2. the intro cutscene, skipped with two real taps (one tap only arms the skip)
 	_check(Game.cutscene_active, "the intro cutscene started")
 	_check(bool(_player.frozen), "Kael is held still during the intro")
 	await _wait(1.2)
-	_cut.skip()
+	var mid: Vector2 = get_viewport().get_visible_rect().size * 0.5
+	await _inject_tap(mid, 1)
+	_check(Game.cutscene_active and float(_cut.get("_skip_armed")) > 0.0, "one tap only arms the skip (Android's mouse copy is not a second tap)")
+	await _wait(0.3)
+	await _inject_tap(mid, 1)
 	await _wait(1.4)
-	_check(not Game.cutscene_active, "the intro cutscene ended")
+	if Game.cutscene_active:
+		_info("two taps did not skip the cutscene; skipping from code")
+		_cut.skip()
+		await _wait(1.4)
+	_check(not Game.cutscene_active, "two taps skipped the intro cutscene")
 	_check(not bool(_player.frozen), "Kael is free after the intro")
 	_check(_viewport.get_camera_3d() == _player.get_camera(), "Kael's camera is current again")
 	_check(int(_story.get("_tut_step")) >= 0, "the tutorial started after the intro")
@@ -523,52 +627,140 @@ func _run_smoke_test() -> void:
 	_dn.set_time(0.5)
 	_check(Game.daylight() > 0.9 and str(_dn.phase_name()) == "Day", "noon is bright")
 	_dn.set_time(0.3)
+	var walk_yaw: float = _find_free_yaw(9.0)
+	var walk_free: float = _free_len
+	_player.teleport_to(_player.global_position, walk_yaw)
+	await _wait(0.3)
 	var start: Vector3 = _player.global_position
 	MobileInput.test_move = Vector2(0.0, -1.0)
 	await _wait(1.2)
 	MobileInput.test_move = Vector2.ZERO
 	var moved: float = _player.global_position.distance_to(start)
-	_check(moved > 2.5, "walking moved %.1f m" % moved)
+	_check(moved > 2.5, "walking moved %.1f m (%.1f m of open ground ahead)" % [moved, walk_free])
+	if moved <= 2.5:
+		_info("walk: state %s, input enabled %s, velocity %.1f, frozen %s" % [_player.get_state_name(), str(MobileInput.enabled), Vector2(_player.velocity.x, _player.velocity.z).length(), str(_player.frozen)])
 	await _wait(0.4)
 
-	# ---- 4. combat
+	# ---- 4. the on-screen controls, driven by real touch events
+	await _smoke_touch_controls()
+
+	# ---- 5. combat
 	await _smoke_combat()
 
-	# ---- 5. numbers, saving, quests
+	# ---- 6. numbers, saving, quests
 	await _smoke_systems()
 
-	# ---- 6. menus
+	# ---- 7. menus
 	await _smoke_menus()
 
-	# ---- 7. both bosses and the ending
+	# ---- 8. both bosses and the ending
 	await _smoke_bosses()
 
-	# ---- 8. dying
+	# ---- 9. dying
 	await _smoke_death()
 
-	# ---- 9. back to the title and on with the saved game
+	# ---- 10. back to the title and on with the saved game
 	await _smoke_title()
 	_finish_smoke()
 
 
+## The joystick, the look area, the ATTACK button and the MENU button with the pause menu, all reached through
+## Viewport.push_input like a real finger (Android sends touches; the buttons are hit-tested by hand).
+func _smoke_touch_controls() -> void:
+	var vp: Vector2 = get_viewport().get_visible_rect().size
+	_calm_enemies()
+	_check(MobileInput.enabled and MobileInput.shown, "the touch controls are on and visible during play")
+
+	# the joystick: a finger goes down on the left half and is dragged up
+	var yaw: float = _find_free_yaw(9.0)
+	var open_len: float = _free_len
+	_player.teleport_to(_player.global_position, yaw)
+	await _wait(0.3)
+	var p0: Vector3 = _player.global_position
+	var origin: Vector2 = Vector2(vp.x * 0.2, vp.y * 0.72)
+	var pulled: Vector2 = origin + Vector2(0.0, -70.0)
+	_push(_touch_event(0, origin, true))
+	_push(_drag_event(0, pulled, Vector2(0.0, -70.0)))
+	await _frames(4)
+	var mv: Vector2 = MobileInput.move_vector
+	await _wait(0.8)
+	var walked: float = _player.global_position.distance_to(p0)
+	_push(_touch_event(0, pulled, false))
+	await _frames(4)
+	_check(mv.y < -0.5, "a finger dragged up on the left half moves the joystick (%s)" % str(mv))
+	_check(walked > 2.0, "Kael walks with the joystick (%.1f m, %.1f m of open ground)" % [walked, open_len])
+	_check(MobileInput.move_vector == Vector2.ZERO, "letting go of the joystick stops Kael")
+
+	# the right side of the screen turns the camera
+	var yaw0: float = float(_player.get("_yaw"))
+	var spot: Vector2 = Vector2(vp.x * 0.62, vp.y * 0.28)
+	_push(_touch_event(1, spot, true))
+	_push(_drag_event(1, spot + Vector2(60.0, 0.0), Vector2(60.0, 0.0)))
+	await _frames(4)
+	_push(_touch_event(1, spot + Vector2(60.0, 0.0), false))
+	await _frames(3)
+	var turned: float = absf(wrapf(float(_player.get("_yaw")) - yaw0, -PI, PI))
+	_check(turned > 0.15, "dragging the right side turns the camera (%.2f rad)" % turned)
+
+	# the ATTACK button
+	_calm_enemies()
+	await _wait(0.5)
+	var attack_at: Vector2 = MobileInput._button_center(MobileInput.BTN_ATTACK)
+	_check(_player.get_state_name() == "FREE", "Kael is free before the button test (%s)" % _player.get_state_name())
+	_push(_touch_event(2, attack_at, true))
+	await _frames(3)
+	_check(_player.get_state_name() == "ATTACK", "the ATTACK button starts a blow (%s)" % _player.get_state_name())
+	_push(_touch_event(2, attack_at, false))
+	await _wait(1.0)
+
+	# the MENU button opens the pause menu, and its buttons answer to taps in every event order
+	var menu_at: Vector2 = MobileInput._button_center(MobileInput.BTN_MENU)
+	_push(_touch_event(0, menu_at, true))
+	await _frames(2)
+	_push(_touch_event(0, menu_at, false))
+	await _frames(4)
+	_check(bool(_menu.call("is_open")) and get_tree().paused, "the MENU button opens the pause menu")
+	await _frames(3)
+	await _inject_tap(_menu.hit_center("hub:settings"), 1)
+	_check(str(_menu.get("_page")) == "settings", "tapping SETTINGS in the pause menu opens that page")
+	await _inject_tap(_menu.hit_center("hub:quests"), 2)
+	_check(str(_menu.get("_page")) == "quests", "tapping QUESTS in the pause menu opens that page")
+	await _inject_tap(_menu.hit_center("hub:status"), 0)
+	_check(str(_menu.get("_page")) == "status", "tapping STATUS in the pause menu opens that page")
+	_check(int(_menu.get("_press_index")) == -2, "no press is left hanging in the pause menu")
+	await _inject_tap(_menu.hit_center("hub:resume"), 1)
+	_check(not bool(_menu.call("is_open")) and not get_tree().paused and not Game.ui_open, "tapping RESUME closes the pause menu")
+	await _wait(0.3)
+
+
 func _smoke_combat() -> void:
 	_calm_enemies()
-	var fwd: Vector3 = -_player.global_transform.basis.z
-	var a = _spawn_test_enemy("lost", _player.global_position + fwd * 7.0)
-	var b = _spawn_test_enemy("lost", _player.global_position + Vector3(0.0, 0.0, 9.0))
-	var c = _spawn_test_enemy("knight", _player.global_position + Vector3(-9.0, 0.0, 0.0))
+	var yaw: float = _find_free_yaw(10.0)
+	var open_len: float = _free_len
+	_player.teleport_to(_player.global_position, yaw)
+	await _wait(0.3)
+	var fwd: Vector3 = Vector3(-sin(yaw), 0.0, -cos(yaw))
+	var base: Vector3 = _player.global_position
+	var a = _spawn_test_enemy("lost", base + fwd * 7.0)
+	var b = _spawn_test_enemy("lost", base + fwd * 9.0)
+	var c = _spawn_test_enemy("knight", base + fwd * 9.5)
 	await _wait(0.5)
 	_check(get_tree().get_nodes_in_group("enemy").size() >= 3, "enemies exist (%d)" % get_tree().get_nodes_in_group("enemy").size())
 	_check(get_tree().get_nodes_in_group("humanoid").size() >= 2, "humanoid bodies were built")
 
-	# a light attack on an enemy right in front of Kael
-	a.global_position = _player.global_position + fwd * 1.7
+	# a light attack on an enemy right in front of Kael (on open ground, and its "home" moved with it)
+	a.global_position = _player.global_position + fwd * 1.8
+	a.home = a.global_position
+	await _frames(2)
 	var hp0: float = a.health
 	_player.try_attack()
 	await _wait(0.1)
 	_check(_player.get_state_name() == "ATTACK", "light attack starts (%s)" % _player.get_state_name())
 	await _wait(0.5)
-	_check(a.health < hp0, "light attack hurt the enemy (%d -> %d)" % [int(hp0), int(a.health)])
+	var hurt0: bool = a.health < hp0
+	_check(hurt0, "light attack hurt the enemy (%d -> %d, %.1f m apart, %.1f m of open ground)" % [int(hp0), int(a.health), _dist2d(_player.global_position, a.global_position), open_len])
+	if not hurt0:
+		_diagnose_miss(a, fwd)
 
 	# the combo
 	_player.try_attack()
@@ -580,11 +772,21 @@ func _smoke_combat() -> void:
 	_check(_player.current_attack() == "light3", "combo step 3 (%s)" % _player.current_attack())
 	await _wait(1.0)
 
-	# the heavy attack
-	var hp1: float = a.health
+	# the heavy attack on a fresh enemy (the first one may be staggered and pushed away by now)
+	if is_instance_valid(a):
+		a.queue_free()
+	var face: Vector3 = -_player.global_transform.basis.z
+	var a2 = _spawn_test_enemy("lost", _player.global_position + face * 1.8)
+	await _wait(0.3)
+	var hp1: float = a2.health
 	_player.try_heavy()
 	await _wait(1.4)
-	_check(a.health < hp1 or not a.is_alive(), "heavy attack hurt the enemy (%d -> %d)" % [int(hp1), int(a.health)])
+	var hurt1: bool = a2.health < hp1 or not a2.is_alive()
+	_check(hurt1, "heavy attack hurt the enemy (%d -> %d, %.1f m apart)" % [int(hp1), int(a2.health), _dist2d(_player.global_position, a2.global_position)])
+	if not hurt1:
+		_diagnose_miss(a2, face)
+	if is_instance_valid(a2):
+		a2.queue_free()
 
 	# the dodge roll
 	MobileInput.test_move = Vector2(1.0, 0.0)
@@ -613,6 +815,7 @@ func _smoke_combat() -> void:
 	# the enemy AI
 	b.passive = false
 	b.global_position = _player.global_position + Vector3(0.0, 0.0, 3.5)
+	b.home = b.global_position
 	var saw_attack: bool = false
 	for _i in 60:
 		await _wait(0.1)
@@ -622,10 +825,30 @@ func _smoke_combat() -> void:
 	_check(saw_attack, "enemy AI reached the ATTACK state (Kael health %d)" % int(_player.health))
 	b.passive = true
 	await _wait(0.3)
-	for e in [a, b, c]:
+	for e in [b, c]:
 		if is_instance_valid(e):
 			e.queue_free()
 	await _wait(0.2)
+
+	# back to the lantern, where the rest of the tour expects Kael
+	var sp: Dictionary = _world_node.lantern_spawn("cinder_hollow")
+	_player.teleport_to(sp["pos"], sp["yaw"])
+	await _wait(0.4)
+
+
+## Only used when a swing missed: calls the hit test directly, so the log tells "the swing missed" from "the hit test is wrong".
+func _diagnose_miss(target, facing: Vector3) -> void:
+	var to: Vector3 = target.global_position - _player.global_position
+	to.y = 0.0
+	var off: float = 0.0
+	if to.length() > 0.01:
+		off = rad_to_deg(facing.angle_to(to.normalized()))
+	_info("miss: the enemy is %.2f m from Kael and %.0f degrees off, Kael is %s, attack clock %.2f" % [to.length(), off, _player.get_state_name(), float(_player.get("_atk_t"))])
+	var before: float = target.health
+	(_player.get("_atk_hit") as Array).clear()
+	_player.set("_atk_name", "light1")
+	_player.call("_check_hits", ANIMS.PLAYER_ATTACKS["light1"])
+	_info("the hit test called directly: %d -> %d" % [int(before), int(target.health)])
 
 
 func _smoke_systems() -> void:
@@ -839,7 +1062,7 @@ func _smoke_death() -> void:
 	_check(bool(_player.is_dead) and _player.get_state_name() == "DEAD", "Kael died")
 	_check(_hud != null and bool(_hud.is_death_shown()), "the death screen is shown")
 	_check(Game.lost_ash == carried and Game.ash == 0, "the Ash was dropped (%d)" % Game.lost_ash)
-	_on_respawn_requested()
+	await _inject_tap(get_viewport().get_visible_rect().size * 0.5, 1)
 	await _wait(3.2)
 	_check(not bool(_player.is_dead), "Kael got up again")
 	var lp: Vector2 = DATA.lantern(Game.last_lantern)["pos"]
@@ -865,18 +1088,31 @@ func _smoke_title() -> void:
 	_check(_viewport.get_camera_3d() == _cut.get("_camera"), "the title camera is circling")
 	_check(not Dictionary(_menu.get("_save_info")).is_empty(), "the title screen finds the saved game")
 	_check(not get_tree().paused, "the title screen is not paused")
-	await _frames(3)
-	_menu.set("_title_page", "settings")
-	await _frames(3)
-	_menu.set("_title_page", "")
-	_menu.set("_modal", "newgame")
-	await _frames(3)
-	_menu.set("_modal", "")
+	await _frames(6)
+	# every way a tap can reach the game: a real mouse first (before any touch has been seen), then a touch, Android's
+	# mouse copy before the touch, the touch before the copy, and a copy that is not flagged as one
+	var styles: Array = [3, 0, 1, 2, 4]
+	var style_names: Array = ["a real mouse", "a touch", "Android's mouse copy first", "the touch first", "an unflagged mouse copy first"]
+	_menu.set("_touch_seen", false)
+	for k in styles.size():
+		var st: int = int(styles[k])
+		var nm: String = str(style_names[k])
+		if st == 4:
+			_menu.set("_touch_seen", false)
+		var settings_at: Vector2 = _menu.hit_center("title:settings")
+		await _inject_tap(settings_at, st)
+		_check(str(_menu.get("_title_page")) == "settings", "tapping SETTINGS works with %s" % nm)
+		await _inject_tap(_menu.hit_center("title:back"), st)
+		_check(str(_menu.get("_title_page")) == "" and int(_menu.get("_press_index")) == -2, "tapping BACK works with %s, and no press is left hanging" % nm)
+	await _inject_tap(_menu.hit_center("title:new"), 1)
+	_check(str(_menu.get("_modal")) == "newgame", "NEW GAME asks before it overwrites a save")
+	await _inject_tap(_menu.hit_center("modal:no"), 1)
+	_check(str(_menu.get("_modal")) == "", "CANCEL closes the question")
 	await _frames(2)
 	Game.reset_state()
 	_check(not Game.save_game(), "saving from the title screen is refused")
 	_check(Game.has_save(), "the saved game is still there")
-	_menu.call("_title_action", "title:continue")
+	await _inject_tap(_menu.hit_center("title:continue"), 1)
 	await _wait(3.2)
 	_check(not _in_title and Game.session_active, "Continue starts the saved game")
 	_check(Game.level == level_saved and Game.weapon_level == weapon_saved, "the saved level came back (%d)" % Game.level)

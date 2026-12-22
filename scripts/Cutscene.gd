@@ -54,6 +54,7 @@ var _restored: bool = false
 var _was_frozen: bool = false
 var _skip_teleport: Dictionary = {}
 var _skip_armed: float = 0.0
+var _last_hit_ms: int = -100000
 
 var _bars: float = 0.0
 var _bars_target: float = 0.0
@@ -221,12 +222,17 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventScreenTouch:
 		hit = (event as InputEventScreenTouch).pressed
 	elif event is InputEventMouseButton:
-		hit = (event as InputEventMouseButton).pressed
+		var mb: InputEventMouseButton = event as InputEventMouseButton
+		hit = mb.pressed and mb.device != -1  # Android's mouse copy of a touch (device -1) is not a second tap
 	elif event is InputEventKey:
 		var k: InputEventKey = event as InputEventKey
 		hit = k.pressed and not k.echo
 	if not hit:
 		return
+	var now: int = Time.get_ticks_msec()
+	if now - _last_hit_ms < 100:
+		return  # the same tap reported twice (touch + mouse copy arrive within one frame)
+	_last_hit_ms = now
 	get_viewport().set_input_as_handled()
 	if _skip_armed > 0.0:
 		skip()
