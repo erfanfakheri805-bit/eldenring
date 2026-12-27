@@ -17,6 +17,7 @@ signal ending_choice(go_title: bool)
 
 const UI = preload("res://scripts/Ui.gd")
 const DATA = preload("res://scripts/Data.gd")
+const LOC = preload("res://scripts/Loc.gd")
 
 const M_NONE: int = 0
 const M_TITLE: int = 1
@@ -38,7 +39,7 @@ const TYPE_SPEED: float = 55.0
 const LANTERN_DELAY: float = 0.8
 const TRAVEL_OUT: float = 0.45
 const TRAVEL_IN: float = 0.7
-const VERSION_TEXT: String = "v0.4.1"
+const VERSION_TEXT: String = "v0.5.0 (alpha 2)"
 
 const PAUSE_ITEMS: Array = [
 	["resume", "RESUME"], ["status", "STATUS"], ["quests", "QUESTS"],
@@ -542,6 +543,11 @@ func _settings_action(id: String) -> bool:
 		Game.save_settings()
 		Game.sfx("ui_select", -4.0)
 		return true
+	if id.begins_with("lang:"):
+		LOC.set_lang(id.get_slice(":", 1))
+		Game.sfx("ui_select", -4.0)
+		queue_redraw()
+		return true
 	if id == "fps":
 		Game.settings["fps"] = not bool(Game.settings.get("fps", true))
 		Game.save_settings()
@@ -668,7 +674,7 @@ func _try_travel(id: String) -> void:
 func _dialogue_tap() -> void:
 	var lines: Array = _conv.get("lines", [])
 	if _line < lines.size():
-		var text: String = str(lines[_line])
+		var text: String = LOC.t(str(lines[_line]))
 		if int(_chars) < text.length():
 			_chars = float(text.length())
 			return
@@ -715,7 +721,7 @@ func _dialogue_choices_visible() -> bool:
 		return true
 	if _line < lines.size() - 1:
 		return false
-	return int(_chars) >= str(lines[_line]).length()
+	return int(_chars) >= LOC.t(str(lines[_line])).length()
 
 
 # ------------------------------------------------------------------ small drawing helpers
@@ -881,7 +887,7 @@ func _draw_title() -> void:
 	var cc: Color = UI.INK if has_save else Color(0.45, 0.45, 0.45)
 	_tc(cx, y + 34.0 * u, "CONTINUE", 27.0, cc)
 	if has_save:
-		var sub: String = "Level %d   -   %s   -   %s" % [int(_save_info["level"]), str(_save_info["lantern"]), _fmt_time(float(_save_info["time"]))]
+		var sub: String = LOC.f("Level {0}   -   {1}   -   {2}", [int(_save_info["level"]), str(_save_info["lantern"]), _fmt_time(float(_save_info["time"]))])
 		_tc(cx, y + 60.0 * u, sub, 16.0, UI.GOLD_DIM)
 	else:
 		_tc(cx, y + 60.0 * u, "No saved hunt yet", 16.0, Color(0.45, 0.45, 0.45))
@@ -948,7 +954,7 @@ func _draw_hub() -> void:
 	var title: String = "THE LAST HUNTER"
 	if _hub_kind == HUB_LANTERN:
 		kicker = "LANTERN"
-		title = Game.lantern_name(_lantern_id).to_upper()
+		title = LOC.up(Game.lantern_name(_lantern_id))
 	_t(m, 38.0 * u, kicker, 17.0, UI.GOLD_DIM)
 	_t(m, 80.0 * u, title, 34.0, UI.GOLD)
 	_tr(w - m, 52.0 * u, "ASH  " + UI.thousands(Game.ash), 28.0, UI.GOLD)
@@ -1024,7 +1030,7 @@ func _page_status(r: Rect2) -> void:
 
 	var tier: int = Game.corruption_tier()
 	_t(x, y + 6.0 * u, "CORRUPTION", 20.0, UI.INK_DIM)
-	_tr(x + w, y + 6.0 * u, str(TIER_NAMES[tier]) + "  " + str(int(Game.corruption)) + "%", 22.0, UI.BLIGHT)
+	_tr(x + w, y + 6.0 * u, LOC.f("{0}  {1}%", [str(TIER_NAMES[tier]), int(Game.corruption)]), 22.0, UI.BLIGHT)
 	UI.bar(self, Rect2(x, y + 20.0 * u, w, 12.0 * u), Game.corruption / 100.0, UI.BLIGHT)
 	for i in 3:
 		var tx: float = x + w * float(i + 1) * 0.25
@@ -1125,7 +1131,7 @@ func _page_travel(r: Rect2) -> void:
 			_t(rect.position.x + 16.0 * u, rect.position.y + 28.0 * u, str(d["name"]), 22.0, ink)
 			var sub: String = _region_of(d["pos"])
 			if here:
-				sub += "   (you are here)"
+				sub = LOC.f("{0}   (you are here)", [sub])
 			_t(rect.position.x + 16.0 * u, rect.position.y + 52.0 * u, sub, 15.0, UI.GOLD_DIM)
 		else:
 			_t(rect.position.x + 16.0 * u, rect.position.y + 28.0 * u, "? ? ?", 22.0, UI.INK_DIM)
@@ -1184,26 +1190,26 @@ func _page_quests(r: Rect2) -> void:
 		_t(x + 18.0 * u, y + 29.0 * u, str(qa["title"]), 24.0, UI.GOLD)
 		var tag: String = "IN PROGRESS"
 		if ready:
-			tag = "RETURN TO " + str(qa["giver"]).to_upper()
+			tag = LOC.f("RETURN TO {0}", [LOC.up(str(qa["giver"]))])
 		_tr(x + w - 16.0 * u, y + 28.0 * u, tag, 17.0, UI.INK if ready else UI.INK_DIM)
 		if show_desc:
 			var dlines: Array = UI.wrap(_font, str(qa["desc"]), _fs(18.0), inner_w)
 			var dy: float = y + 54.0 * u
 			for dline in dlines:
-				_t(x + 18.0 * u, dy, str(dline), 18.0, UI.INK_DIM)
+				UI.para_line(self, _font, x + 18.0 * u, dy, inner_w, str(dline), _fs(18.0), UI.INK_DIM)
 				dy += 23.0 * u
 		var py: float = y + ch - 16.0 * u
 		var prog: int = int(qa.get("progress", 0))
 		var need_n: int = maxi(1, int(qa.get("need", 1)))
 		UI.bar(self, Rect2(x + 18.0 * u, py - 11.0 * u, 150.0 * u, 10.0 * u), float(prog) / float(need_n), edge)
-		_t(x + 184.0 * u, py, str(qa["goal"]) + ": " + str(prog) + " / " + str(need_n), 17.0, UI.INK)
-		_tr(x + w - 16.0 * u, py, "Reward: " + str(qa["reward"]), 17.0, UI.INK_DIM)
+		_t(x + 184.0 * u, py, LOC.f("{0}: {1} / {2}", [str(qa["goal"]), prog, need_n]), 17.0, UI.INK)
+		_tr(x + w - 16.0 * u, py, LOC.f("Reward: {0}", [str(qa["reward"])]), 17.0, UI.INK_DIM)
 		y += ch + 8.0 * u
 	for qd3 in done:
 		var qf: Dictionary = qd3
 		var cy: float = y + 22.0 * u
 		draw_polyline(PackedVector2Array([Vector2(x + 14.0 * u, cy - 4.0 * u), Vector2(x + 22.0 * u, cy + 4.0 * u), Vector2(x + 36.0 * u, cy - 11.0 * u)]), UI.GOLD_DIM, 3.0)
-		_t(x + 50.0 * u, cy + 5.0 * u, str(qf["title"]) + "  -  complete", 19.0, UI.INK_DIM)
+		_t(x + 50.0 * u, cy + 5.0 * u, LOC.f("{0}  -  complete", [str(qf["title"])]), 19.0, UI.INK_DIM)
 		y += 34.0 * u
 
 
@@ -1262,15 +1268,20 @@ func _page_settings(r: Rect2) -> void:
 	var on: bool = bool(Game.settings.get("fps", true))
 	var fl: String = "ON" if on else "OFF"
 	_button(Rect2(x + w * 0.32, y, 130.0 * u, 44.0 * u), fl, "fps", 20.0, true, on)
+	_t(x + w * 0.58, y + 26.0 * u, "LANGUAGE", 23.0, UI.INK)
+	var lbx: float = x + w * 0.76
+	var lbw: float = (x + w - lbx - 8.0 * u) * 0.5
+	_button(Rect2(lbx, y, lbw, 44.0 * u), "فارسی", "lang:fa", 20.0, true, LOC.is_fa())
+	_button(Rect2(lbx + lbw + 8.0 * u, y, lbw, 44.0 * u), "English", "lang:en", 20.0, true, not LOC.is_fa())
 	y += 62.0 * u
 	draw_line(Vector2(x, y), Vector2(x + w, y), Color(1.0, 1.0, 1.0, 0.1), 1.0)
 	y += 8.0 * u
 	_t(x, y + 22.0 * u, "CONTROLS", 20.0, UI.GOLD_DIM)
-	var help: String = "Left thumb moves. Drag the right side to turn the camera. ATTACK and HEAVY chain combos, DODGE rolls through blows, LOCK targets the nearest foe, FLASK heals, BLIGHT unleashes the Surge (it feeds the Corruption)."
+	var help: String = "Left thumb moves. Drag the right side to turn the camera. ATTACK and HEAVY chain combos, DODGE rolls through blows, LOCK targets the nearest foe, FLASK heals, BLIGHT unleashes the Surge (it feeds the Corruption). SPRINT runs (it uses stamina)."
 	var lines: Array = UI.wrap(_font, help, _fs(16.0), w)
 	var hy: float = y + 48.0 * u
 	for l in lines:
-		_t(x, hy, str(l), 16.0, UI.INK_DIM)
+		UI.para_line(self, _font, x, hy, w, str(l), _fs(16.0), UI.INK_DIM)
 		hy += 21.0 * u
 
 
@@ -1428,6 +1439,7 @@ func _draw_dialogue() -> void:
 	var text: String = ""
 	if _line < lines.size():
 		text = str(lines[_line])
+	var text_len: int = LOC.t(text).length()
 	var box_w: float = minf(size.x - 56.0 * u, 1040.0 * u)
 	var wrapped: Array = UI.wrap(_font, text, _fs(23.0), box_w - 52.0 * u)
 	var line_h: float = 31.0 * u
@@ -1436,11 +1448,16 @@ func _draw_dialogue() -> void:
 	var by: float = size.y - box_h - 24.0 * u
 	draw_rect(Rect2(0.0, by - 80.0 * u, size.x, size.y - by + 80.0 * u), Color(0.0, 0.0, 0.0, 0.3))
 	UI.panel(self, Rect2(bx, by, box_w, box_h))
-	var who: String = str(_conv.get("name", "")).to_upper()
-	_t(bx + 26.0 * u, by + 38.0 * u, who, 27.0, UI.GOLD)
+	var who: String = LOC.up(str(_conv.get("name", "")))
 	var role: String = str(_conv.get("title", ""))
-	if role != "":
-		_t(bx + 26.0 * u + UI.text_width(_font, who, _fs(27.0)) + 18.0 * u, by + 38.0 * u, role, 17.0, UI.GOLD_DIM)
+	if LOC.is_fa():
+		_tr(bx + box_w - 26.0 * u, by + 38.0 * u, who, 27.0, UI.GOLD)
+		if role != "":
+			_tr(bx + box_w - 26.0 * u - UI.text_width(_font, who, _fs(27.0)) - 18.0 * u, by + 38.0 * u, role, 17.0, UI.GOLD_DIM)
+	else:
+		_t(bx + 26.0 * u, by + 38.0 * u, who, 27.0, UI.GOLD)
+		if role != "":
+			_t(bx + 26.0 * u + UI.text_width(_font, who, _fs(27.0)) + 18.0 * u, by + 38.0 * u, role, 17.0, UI.GOLD_DIM)
 	draw_line(Vector2(bx + 22.0 * u, by + 52.0 * u), Vector2(bx + box_w - 22.0 * u, by + 52.0 * u), Color(0.52, 0.43, 0.24, 0.55), 1.5)
 	var shown: int = int(_chars)
 	var ty: float = by + 88.0 * u
@@ -1448,10 +1465,10 @@ func _draw_dialogue() -> void:
 		if shown <= 0:
 			break
 		var ls: String = str(l)
-		_t(bx + 26.0 * u, ty, ls.substr(0, mini(shown, ls.length())), 23.0, UI.INK)
+		UI.para_line(self, _font, bx + 26.0 * u, ty, box_w - 52.0 * u, ls.substr(0, mini(shown, ls.length())), _fs(23.0), UI.INK)
 		shown -= ls.length() + 1
 		ty += line_h
-	var finished: bool = int(_chars) >= text.length()
+	var finished: bool = int(_chars) >= text_len
 	if finished and not _dialogue_choices_visible():
 		var blink: float = 0.55 + 0.45 * sin(_clock * 5.0)
 		var tp: Vector2 = Vector2(bx + box_w - 38.0 * u, by + box_h - 28.0 * u)

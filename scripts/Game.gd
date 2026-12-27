@@ -3,6 +3,7 @@ extends Node
 ## Everything the player earns lives here so that a respawn or a reload never loses it.
 
 const DATA = preload("res://scripts/Data.gd")
+const LOC = preload("res://scripts/Loc.gd")
 const SAVE_PATH: String = "user://last_hunter_save.json"
 const SETTINGS_PATH: String = "user://last_hunter_settings.json"
 const SAVE_VERSION: int = 1
@@ -22,6 +23,9 @@ signal quest_changed
 signal lantern_lit(id: String)
 signal game_saved
 signal hint_requested(text: String)
+signal event_fired(event_kind: String, event_id: String)
+## Emitted by cave mouths / dungeon exits: Main fades out, calls the DungeonRunner and fades in. entering = false means "leave".
+signal dungeon_requested(dungeon_id: String, mouth_id: String, entering: bool)
 
 # runtime references (set by Main)
 var world = null
@@ -58,6 +62,8 @@ var lost_pos: Vector3 = Vector3.ZERO
 var play_time: float = 0.0
 var time_of_day: float = 0.3
 var deaths: int = 0
+## Counts of world events ("kind:id" -> times), see event().
+var events_seen: Dictionary = {}
 var settings: Dictionary = {"music": 0.8, "sfx": 1.0, "sens": 1.0, "fps": true, "quality": 0}
 
 var _autosave_t: float = 0.0
@@ -105,6 +111,7 @@ func reset_state() -> void:
 	play_time = 0.0
 	time_of_day = 0.3
 	deaths = 0
+	events_seen = {}
 	boss = null
 	_autosave_t = 0.0
 
@@ -282,6 +289,26 @@ func add_kill(kind: String) -> void:
 	quest_changed.emit()
 
 
+## World events the quest system listens to. Kinds in use: "enter" (dungeon id), "leave", "chest" (chest id),
+## "reach" (place id), "secret" (secret id), "talk" (npc id), "boss" (boss kind), "lantern" (lantern id), "item" (item id),
+## "interact" (any other id). Anything may call it; it is cheap.
+func event(event_kind: String, event_id: String = "") -> void:
+	var key: String = event_kind + ":" + event_id
+	events_seen[key] = int(events_seen.get(key, 0)) + 1
+	event_fired.emit(event_kind, event_id)
+
+
+## Gives the contents of a chest. (Placeholder until the item system replaces it.)
+func open_chest(chest_id: String, chest_tier: int, fixed_item: String) -> void:
+	var amount: int = 40 * chest_tier
+	add_ash(amount)
+	toast("+" + str(amount) + " ASH", Color(1.0, 0.78, 0.35))
+
+
+func event_count(event_kind: String, event_id: String) -> int:
+	return int(events_seen.get(event_kind + ":" + event_id, 0))
+
+
 func kill_count(kind: String) -> int:
 	return int(kills.get(kind, 0))
 
@@ -296,7 +323,7 @@ func discover_lantern(id: String) -> void:
 		return
 	discovered[id] = true
 	lantern_lit.emit(id)
-	toast("LANTERN LIT: " + lantern_name(id), Color(1.0, 0.85, 0.5))
+	toast(LOC.f("LANTERN LIT: {0}", [lantern_name(id)]), Color(1.0, 0.85, 0.5))
 
 
 func rest_at(id: String) -> void:
@@ -309,7 +336,7 @@ func rest_at(id: String) -> void:
 	if world != null and is_instance_valid(world):
 		world.call("reset_camps")
 	save_game()
-	toast("Rested at " + lantern_name(id), Color(1.0, 0.85, 0.5))
+	toast(LOC.f("Rested at {0}", [lantern_name(id)]), Color(1.0, 0.85, 0.5))
 	sfx("lantern", -2.0)
 
 
@@ -444,6 +471,7 @@ func save_game() -> bool:
 		"play_time": play_time,
 		"time_of_day": time_of_day,
 		"deaths": deaths,
+		"events": events_seen,
 		"settings": settings,
 	}
 	var text: String = JSON.stringify(data)
@@ -499,6 +527,7 @@ func load_game() -> bool:
 	play_time = float(d.get("play_time", 0.0))
 	time_of_day = clampf(float(d.get("time_of_day", 0.3)), 0.0, 1.0)
 	deaths = int(d.get("deaths", 0))
+	events_seen = _int_dict(d.get("events", {}))
 	stats_changed.emit()
 	ash_changed.emit()
 	flasks_changed.emit()

@@ -13,6 +13,7 @@ extends Node3D
 ## Run with the user argument "--smoke" (godot ... -- --smoke) to play a scripted tour of the whole game and quit.
 ## The GitHub workflow uses this to catch script errors before an APK is built.
 
+const LOC = preload("res://scripts/Loc.gd")
 const DATA = preload("res://scripts/Data.gd")
 const ANIMS = preload("res://scripts/Anims.gd")
 
@@ -97,6 +98,7 @@ func _process(delta: float) -> void:
 	MobileInput.flask_max = Game.flasks_max
 	MobileInput.blight_charge = float(pl.blight_charge())
 	MobileInput.blight_on = bool(pl.surge_active())
+	MobileInput.sprint_tired = bool(pl.is_exhausted())
 	var label: String = ""
 	var target = pl.interact_target
 	if want_input and target != null and is_instance_valid(target):
@@ -590,6 +592,10 @@ func _run_smoke_test() -> void:
 	_check(_player.get_camera() != null, "Kael has a camera")
 	_check(is_instance_valid(_viewport) and _viewport.size.x > 100, "render target size %s" % str(_viewport.size))
 	_check(_hud != null and _story != null and _menu != null and _cut != null and _dn != null, "HUD, story, menu, cutscene player and day/night exist")
+	_check(LOC.font_ok(), "the Persian font (DejaVu Sans) loads and has the Persian letters")
+	print("SMOKE: info language=%s shown_in_persian=%s" % [LOC.lang(), str(LOC.is_fa())])
+	_check(not LOC.is_fa() or LOC.has_fa(LOC.t("ATTACK")), "texts are translated into Persian")
+	_check(not LOC.is_fa() or LOC.t("LEVEL 12") == LOC.digits("سطح 12"), "numbers inside translated texts become Persian digits")
 	var audio = get_node_or_null("/root/Audio")
 	_check(audio != null, "the Audio autoload is loaded")
 	if audio != null:
@@ -830,10 +836,93 @@ func _smoke_combat() -> void:
 			e.queue_free()
 	await _wait(0.2)
 
+	await _smoke_moves(base, yaw)
+
 	# back to the lantern, where the rest of the tour expects Kael
 	var sp: Dictionary = _world_node.lantern_spawn("cinder_hollow")
 	_player.teleport_to(sp["pos"], sp["yaw"])
 	await _wait(0.4)
+
+
+## The SPRINT button (speed, stamina cost, running out, recovery), the four-cut combo and the attacks out of a
+## sprint and a backstep. Runs on the open ground of the combat test, after its enemies are gone.
+func _smoke_moves(spot: Vector3, yaw: float) -> void:
+	_calm_enemies()
+	_player.call("full_restore")
+	_player.teleport_to(spot, yaw)
+	await _wait(0.4)
+	var sprint_at: Vector2 = MobileInput._button_center(MobileInput.BTN_SPRINT)
+	_push(_touch_event(3, sprint_at, true))
+	await _frames(2)
+	_push(_touch_event(3, sprint_at, false))
+	await _frames(2)
+	_check(MobileInput.sprint_on, "the SPRINT button switches running on")
+	var st0: float = _player.stamina
+	MobileInput.test_move = Vector2(0.0, -1.0)
+	await _wait(0.6)
+	var pace: float = Vector2(_player.velocity.x, _player.velocity.z).length()
+	var fast: bool = pace > 8.0 or bool(_player.get("_in_water"))
+	_check(_player.is_sprinting() and fast, "sprinting is faster than running (%.1f m/s)" % pace)
+	_check(_player.stamina < st0 - 4.0, "sprinting drains stamina (%d -> %d)" % [int(st0), int(_player.stamina)])
+	MobileInput.test_move = Vector2.ZERO
+	await _wait(0.6)
+	_check(not _player.is_sprinting() and not MobileInput.sprint_on, "letting go of the stick ends the sprint")
+	var st1: float = _player.stamina
+	await _wait(0.8)
+	_check(_player.stamina > st1 or st1 >= _player.max_stamina, "stamina comes back (%d -> %d)" % [int(st1), int(_player.stamina)])
+
+	# running out stops the sprint until Kael has caught his breath
+	_player.teleport_to(spot, yaw)
+	await _wait(0.3)
+	_player.stamina = 2.0
+	MobileInput.sprint_on = true
+	MobileInput.test_move = Vector2(0.0, -1.0)
+	await _wait(0.5)
+	_check(_player.is_exhausted() and not _player.is_sprinting() and not MobileInput.sprint_on, "running out of stamina stops the sprint")
+	MobileInput.test_move = Vector2.ZERO
+	await _wait(2.5)
+	_check(not _player.is_exhausted(), "Kael catches his breath (stamina %d)" % int(_player.stamina))
+
+	# the combo: four different cuts
+	_player.call("full_restore")
+	_player.teleport_to(spot, yaw)
+	await _wait(0.4)
+	_player.try_attack()
+	await _wait(0.1)
+	var cuts: String = str(_player.current_attack())
+	for _step in 3:
+		await _wait(0.45)
+		_player.try_attack()
+		await _wait(0.1)
+		cuts += " " + str(_player.current_attack())
+	_check(cuts == "light1 light2 light3 light4", "the combo has four cuts (%s)" % cuts)
+	var body = _player.get("_vis")
+	_check(body != null and bool(body.call("is_playing", "k_l4")), "the finisher has its own animation")
+	await _wait(1.7)
+	_check(_player.get_state_name() == "FREE", "the combo ends (%s)" % _player.get_state_name())
+
+	# an attack out of a sprint is a running slash
+	_player.teleport_to(spot, yaw)
+	await _wait(0.3)
+	MobileInput.sprint_on = true
+	MobileInput.test_move = Vector2(0.0, -1.0)
+	await _wait(0.4)
+	_player.try_attack()
+	await _wait(0.1)
+	_check(_player.current_attack() == "sprint" and not MobileInput.sprint_on, "attack while sprinting gives the running slash (%s)" % _player.current_attack())
+	MobileInput.test_move = Vector2.ZERO
+	await _wait(1.2)
+
+	# without the stick DODGE is a backstep; an attack pressed during it lunges back in
+	_player.call("full_restore")
+	_player.teleport_to(spot, yaw)
+	await _wait(0.3)
+	_player.try_dodge()
+	await _wait(0.15)
+	_player.try_attack()
+	await _wait(0.35)
+	_check(_player.current_attack() == "backatk", "attack during a backstep lunges forward (%s)" % _player.current_attack())
+	await _wait(1.0)
 
 
 ## Only used when a swing missed: calls the hit test directly, so the log tells "the swing missed" from "the hit test is wrong".

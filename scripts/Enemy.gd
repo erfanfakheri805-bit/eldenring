@@ -12,6 +12,7 @@ signal died(enemy)
 
 const ANIMS = preload("res://scripts/Anims.gd")
 const DATA = preload("res://scripts/Data.gd")
+const LOC = preload("res://scripts/Loc.gd")
 
 enum State { IDLE, CHASE, ATTACK, STAGGER, DEAD, ROAR }
 
@@ -732,7 +733,7 @@ func _start_roar() -> void:
 			_vis.set_blade_glow(_cfg["glow"], 1.3 + 0.7 * float(_phase))
 	_vis_play("b_roar", 1.0)
 	Fx.add_shake(0.5)
-	Game.toast(display_name + " is enraged!", Color(1.0, 0.45, 0.3))
+	Game.toast(LOC.f("{0} is enraged!", [display_name]), Color(1.0, 0.45, 0.3))
 
 
 func _state_roar(delta: float, to_p: Vector3) -> void:

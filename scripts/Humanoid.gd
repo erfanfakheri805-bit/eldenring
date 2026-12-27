@@ -8,6 +8,7 @@ extends Node3D
 ## Usage: var h = Node3D.new(); h.set_script(load("res://scripts/Humanoid.gd")); add_child(h); h.build({...})
 
 const ANIMS = preload("res://scripts/Anims.gd")
+const GAIT = preload("res://scripts/Gait.gd")
 
 const HIPS: int = 0
 const TORSO: int = 1
@@ -21,12 +22,16 @@ const TH_L: int = 8
 const KN_L: int = 9
 const TH_R: int = 10
 const KN_R: int = 11
-const JOINT_COUNT: int = 12
-const JOINT_NAMES: Array = ["hips", "torso", "head", "sh_l", "el_l", "sh_r", "el_r", "wr_r", "th_l", "kn_l", "th_r", "kn_r"]
+const WR_L: int = 12
+const AN_L: int = 13
+const AN_R: int = 14
+const JOINT_COUNT: int = 15
+const JOINT_NAMES: Array = ["hips", "torso", "head", "sh_l", "el_l", "sh_r", "el_r", "wr_r", "th_l", "kn_l", "th_r", "kn_r", "wr_l", "an_l", "an_r"]
 
 const HIPS_REST: Vector3 = Vector3(0.0, 0.92, 0.0)
-const FADE_IN: float = 0.07
+const BLEND_TIME: float = 0.1        # cross-fade from the pose on screen into a new animation
 const FADE_OUT: float = 0.14
+const RUN_UNIT: float = 5.4          # metres per second at speed ratio 1.0 (Player.RUN_SPEED)
 const TRAIL_POINTS: int = 9
 
 var _rig: Node3D = null
@@ -63,6 +68,31 @@ var _move_dir_target: float = 1.0
 var _move_dir: float = 1.0
 var _phase: float = 0.0
 var _time: float = 0.0
+
+# walking layer (Gait.gd)
+var _stance_name: String = "kael"
+var _lift: float = 0.0
+var _base_flat: Array = []
+var _gait_out: Array = []
+var _gait_state: Array = []
+var _arms: Dictionary = {}
+var _side_target: float = 0.0
+var _side: float = 0.0
+var _carry_target: float = 0.0
+var _carry: float = 0.0
+var _tired_target: float = 0.0
+var _tired: float = 0.0
+var _accel: float = 0.0
+var _turn: float = 0.0
+var _prev_speed: float = 0.0
+var _prev_yaw: float = 0.0
+
+# cross-fade
+var _last_pose: Array = []
+var _last_pos: Vector3 = Vector3.ZERO
+var _snap: Array = []
+var _snap_pos: Vector3 = Vector3.ZERO
+var _snap_t: float = 0.0
 
 var _overlay: StandardMaterial3D = null
 var _tint_color: Color = Color(1.0, 0.45, 0.1)
@@ -101,14 +131,28 @@ func build(config: Dictionary) -> void:
 	_pose.resize(JOINT_COUNT)
 	_tracks.resize(JOINT_COUNT)
 	var base_data: Dictionary = ANIMS.BASE[stance]
+	_stance_name = stance
+	_base_flat.resize(45)
 	for i in JOINT_COUNT:
 		_base[i] = _vec(base_data[JOINT_NAMES[i]])
 		_pose[i] = _base[i]
 		_tracks[i] = null
+		var bv: Vector3 = _base[i]
+		_base_flat[i * 3] = bv.x
+		_base_flat[i * 3 + 1] = bv.y
+		_base_flat[i * 3 + 2] = bv.z
 	_base_pos = _vec(base_data["pos"])
+	_lift = float(ANIMS.STAND_LIFT[stance])
+	_gait_out.resize(GAIT.OUT_SIZE)
+	_gait_state.resize(GAIT.S_SIZE)
+	_arms = {}
+	if ANIMS.GAIT_ARMS.has(stance):
+		_arms = ANIMS.GAIT_ARMS[stance]
+	_last_pose = _pose.duplicate()
+	_last_pos = _base_pos
 
 	_rig = Node3D.new()
-	_rig.position = Vector3(0.0, float(ANIMS.STAND_LIFT[stance]), 0.0)
+	_rig.position = Vector3(0.0, _lift, 0.0)
 	add_child(_rig)
 
 	var m_skin: StandardMaterial3D = _material(skin, 0.0, 0.85)
@@ -139,6 +183,10 @@ func build(config: Dictionary) -> void:
 	var kn_l: Node3D = _joint(KN_L, th_l, Vector3(0.0, -0.44, 0.0))
 	var th_r: Node3D = _joint(TH_R, hips, Vector3(0.12, -0.02, 0.0))
 	var kn_r: Node3D = _joint(KN_R, th_r, Vector3(0.0, -0.44, 0.0))
+	var wr_l: Node3D = _joint(WR_L, el_l, Vector3(0.0, -0.28, 0.0))
+	wr_l.name = "wr_l"
+	var an_l: Node3D = _joint(AN_L, kn_l, Vector3(0.0, -0.44, 0.0))
+	var an_r: Node3D = _joint(AN_R, kn_r, Vector3(0.0, -0.44, 0.0))
 
 	# body
 	_part(hips, _sphere(0.17), m_cloth, Vector3(0.0, -0.02, 0.0), Vector3(1.12, 0.85, 0.86))
@@ -165,10 +213,10 @@ func build(config: Dictionary) -> void:
 	var foot: BoxMesh = _box(0.11, 0.08, 0.27)
 	_part(th_l, thigh, m_cloth, Vector3(0.0, -0.21, 0.0))
 	_part(kn_l, shin, m_armor, Vector3(0.0, -0.22, 0.0))
-	_part(kn_l, foot, m_cloth, Vector3(0.0, -0.47, -0.06))
+	_part(an_l, foot, m_cloth, Vector3(0.0, -0.03, -0.06))
 	_part(th_r, thigh, m_cloth, Vector3(0.0, -0.21, 0.0))
 	_part(kn_r, shin, m_armor, Vector3(0.0, -0.22, 0.0))
-	_part(kn_r, foot, m_cloth, Vector3(0.0, -0.47, -0.06))
+	_part(an_r, foot, m_cloth, Vector3(0.0, -0.03, -0.06))
 
 	# sword: blade along the weapon's +Y; the -90 degree turn makes it point forward when the wrist angle is 0
 	_weapon = Node3D.new()
@@ -222,6 +270,7 @@ func play(anim_name: String, speed: float = 1.0) -> void:
 		push_warning("Humanoid: unknown animation " + anim_name)
 		return
 	var data: Dictionary = ANIMS.LIB[anim_name]
+	_snapshot()
 	_anim_name = anim_name
 	_anim_time = 0.0
 	_anim_speed = speed
@@ -240,7 +289,16 @@ func play(anim_name: String, speed: float = 1.0) -> void:
 
 
 func stop_action() -> void:
+	if _anim_name != "":
+		_snapshot()
 	_anim_name = ""
+
+
+## Remembers the pose on screen so that the next pose can cross-fade from it (no popping between clips).
+func _snapshot() -> void:
+	_snap = _last_pose.duplicate()
+	_snap_pos = _last_pos
+	_snap_t = BLEND_TIME
 
 
 func is_playing(anim_name: String = "") -> bool:
@@ -249,10 +307,22 @@ func is_playing(anim_name: String = "") -> bool:
 	return anim_name == "" or anim_name == _anim_name
 
 
-## speed_ratio: 0 = standing, 1 = full run. move_dir: +1 moving the way the body faces, -1 backwards.
-func set_locomotion(speed_ratio: float, move_dir: float) -> void:
-	_speed_target = clampf(speed_ratio, 0.0, 1.0)
+## speed_ratio: 0 = standing, 1 = full run (up to 1.9 = sprint). move_dir: +1 moving the way the body faces,
+## -1 backwards. move_side: +1 moving to the body's right, -1 to the left.
+func set_locomotion(speed_ratio: float, move_dir: float, move_side: float = 0.0) -> void:
+	_speed_target = clampf(speed_ratio, 0.0, 1.9)
 	_move_dir_target = clampf(move_dir, -1.0, 1.0)
+	_side_target = clampf(move_side, -1.0, 1.0)
+
+
+## 1 = relaxed travel pose (sword lowered), used out of combat.
+func set_carry(k: float) -> void:
+	_carry_target = clampf(k, 0.0, 1.0)
+
+
+## 1 = out of breath: heavier breathing and a slight slump.
+func set_exertion(k: float) -> void:
+	_tired_target = clampf(k, 0.0, 1.0)
 
 
 func set_trail(on: bool) -> void:
@@ -320,46 +390,51 @@ func _process(delta: float) -> void:
 	if not is_visible_in_tree():
 		return
 	_time += delta
-	_speed_ratio = move_toward(_speed_ratio, _speed_target, delta * 7.0)
+	_speed_ratio = move_toward(_speed_ratio, _speed_target, delta * 6.0)
 	_move_dir = lerpf(_move_dir, _move_dir_target, minf(delta * 10.0, 1.0))
-	if _speed_ratio > 0.02:
-		_phase += delta * TAU * (1.1 + 1.6 * _speed_ratio)
-		if _phase > TAU * 64.0:
-			_phase = fposmod(_phase, TAU)
+	_side = lerpf(_side, _side_target, minf(delta * 10.0, 1.0))
+	_carry = move_toward(_carry, _carry_target, delta * 2.5)
+	_tired = move_toward(_tired, _tired_target, delta * 0.8)
+	var speed: float = _speed_ratio * RUN_UNIT
+	if delta > 0.0001:
+		var k: float = minf(delta * 8.0, 1.0)
+		var ahead: Vector3 = -global_transform.basis.z
+		var yaw: float = atan2(-ahead.x, -ahead.z)
+		_accel = lerpf(_accel, clampf((speed - _prev_speed) / delta, -14.0, 14.0), k)
+		_turn = lerpf(_turn, clampf(wrapf(yaw - _prev_yaw, -PI, PI) / delta, -8.0, 8.0), k)
+		_prev_yaw = yaw
+	_prev_speed = speed
+	if speed > 0.08:
+		var cad_mul: float = float(GAIT.style(_stance_name)[5])
+		_phase = fposmod(_phase + delta * float(GAIT.cadence(speed, _side)) * cad_mul, 1.0)
+	else:
+		_phase = 0.04       # standing: the next step starts with the left foot landing
 	_update_pose(delta)
 	if _flash_time > 0.0:
 		_flash_time -= delta
 		if _flash_time <= 0.0:
 			_set_overlay(_tint_color, _tint_alpha)
 	if _cape != null:
-		_cape.rotation_degrees = Vector3(-6.0 - _speed_ratio * 24.0 + sin(_time * 2.3) * 2.5, 0.0, 0.0)
+		_cape.rotation_degrees = Vector3(-6.0 - minf(_speed_ratio, 1.6) * 24.0 + sin(_time * (2.3 + _speed_ratio * 3.0)) * (2.5 + _speed_ratio * 2.0), 0.0, 0.0)
 	_update_trail()
 
 
 func _update_pose(delta: float) -> void:
+	var st: Array = _gait_state
+	st[GAIT.S_PHASE] = _phase
+	st[GAIT.S_SPEED] = _speed_ratio * RUN_UNIT
+	st[GAIT.S_FWD] = _move_dir
+	st[GAIT.S_SIDE] = _side
+	st[GAIT.S_ACCEL] = _accel
+	st[GAIT.S_TURN] = _turn
+	st[GAIT.S_TIRED] = _tired
+	st[GAIT.S_CARRY] = _carry
+	st[GAIT.S_TIME] = _time
+	var o: Array = _gait_out
+	var move: float = GAIT.pose(o, _base_flat, _arms, _stance_name, st)
 	for i in JOINT_COUNT:
-		_pose[i] = _base[i]
-	var pos: Vector3 = _base_pos
-	var r: float = _speed_ratio
-	var br: float = sin(_time * 1.7)
-	_add(TORSO, br * 1.0, 0.0, 0.0)
-	_add(HEAD, -br * 0.6, 0.0, 0.0)
-	_add(SH_L, br * 1.5, 0.0, 0.0)
-	_add(SH_R, br * 0.8, 0.0, 0.0)
-	if r > 0.02:
-		var s: float = sin(_phase)
-		var c: float = cos(_phase)
-		var sgn: float = 1.0 if _move_dir >= 0.0 else -1.0
-		var amp: float = (14.0 + 26.0 * r) * (0.35 + 0.65 * absf(_move_dir)) * sgn
-		var knee: float = 10.0 + 40.0 * r
-		_add(TH_L, s * amp, 0.0, 0.0)
-		_add(TH_R, -s * amp, 0.0, 0.0)
-		_add(KN_L, -maxf(0.0, c) * knee, 0.0, 0.0)
-		_add(KN_R, -maxf(0.0, -c) * knee, 0.0, 0.0)
-		_add(SH_L, -s * amp * 0.55, 0.0, 0.0)
-		_add(SH_R, s * amp * 0.15, 0.0, 0.0)
-		_add(TORSO, (4.0 + 8.0 * r) * maxf(sgn, 0.0), 0.0, 0.0)
-		pos.y -= absf(s) * 0.03 * r
+		_pose[i] = Vector3(o[i * 3], o[i * 3 + 1], o[i * 3 + 2])
+	var pos: Vector3 = Vector3(_base_pos.x + float(o[45]), lerpf(_base_pos.y, float(o[46]) - HIPS_REST.y - _lift, move), _base_pos.z + float(o[47]))
 
 	var sword_scale: float = 1.0
 	if _anim_name != "":
@@ -385,6 +460,29 @@ func _update_pose(delta: float) -> void:
 				pos = pos.lerp(_sample(_track_pos, t), w)
 			if _track_sw != null:
 				sword_scale = lerpf(1.0, _sample(_track_sw, t).x, w)
+			# animations without ankle keys keep the feet flat on the ground
+			for n in 2:
+				var th: int = TH_L if n == 0 else TH_R
+				var kn: int = KN_L if n == 0 else KN_R
+				var an: int = AN_L if n == 0 else AN_R
+				if _tracks[an] == null and (_tracks[th] != null or _tracks[kn] != null):
+					var thv: Vector3 = _pose[th]
+					var knv: Vector3 = _pose[kn]
+					var anv: Vector3 = _pose[an]
+					_pose[an] = Vector3(lerpf(anv.x, -(thv.x + knv.x), w), anv.y, anv.z)
+
+	if _snap_t > 0.0:
+		_snap_t -= delta
+		var k: float = clampf(_snap_t / BLEND_TIME, 0.0, 1.0)
+		k = k * k * (3.0 - 2.0 * k)
+		for i in JOINT_COUNT:
+			var cur: Vector3 = _pose[i]
+			var old: Vector3 = _snap[i]
+			_pose[i] = Vector3(cur.x + wrapf(old.x - cur.x, -180.0, 180.0) * k, cur.y + wrapf(old.y - cur.y, -180.0, 180.0) * k, cur.z + wrapf(old.z - cur.z, -180.0, 180.0) * k)
+		pos = pos.lerp(_snap_pos, k)
+	for i in JOINT_COUNT:
+		_last_pose[i] = _pose[i]
+	_last_pos = pos
 
 	_apply_pose(pos, sword_scale)
 
@@ -411,11 +509,9 @@ func _apply_pose(pos: Vector3, sword_scale: float) -> void:
 
 
 func _weight(t: float) -> float:
-	var w: float = 1.0
-	if t < FADE_IN:
-		w = t / FADE_IN
+	var w: float = 1.0          # the fade in is done by the cross-fade from the previous pose
 	if (not _anim_loop) and (not _anim_hold) and t > _anim_len - FADE_OUT:
-		w = minf(w, (_anim_len - t) / FADE_OUT)
+		w = (_anim_len - t) / FADE_OUT
 	w = clampf(w, 0.0, 1.0)
 	return w * w * (3.0 - 2.0 * w)
 
@@ -451,11 +547,6 @@ func _ease(u: float, kind: int) -> float:
 
 func _vec(a: Array) -> Vector3:
 	return Vector3(float(a[0]), float(a[1]), float(a[2]))
-
-
-func _add(i: int, x: float, y: float, z: float) -> void:
-	var v: Vector3 = _pose[i]
-	_pose[i] = Vector3(v.x + x, v.y + y, v.z + z)
 
 
 func _update_trail() -> void:

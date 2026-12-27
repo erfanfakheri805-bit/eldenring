@@ -4,6 +4,8 @@ extends RefCounted
 ## shadowed and letter-spaced text, word wrap, bars and framed panels. Every helper takes the CanvasItem to draw on
 ## and must be called while that item is drawing (inside its draw handler).
 
+const LOC = preload("res://scripts/Loc.gd")
+
 const GOLD: Color = Color(0.86, 0.72, 0.38)
 const GOLD_DIM: Color = Color(0.52, 0.43, 0.24)
 const INK: Color = Color(0.94, 0.91, 0.84)
@@ -14,54 +16,91 @@ const PANEL: Color = Color(0.035, 0.03, 0.045, 0.92)
 const PANEL_HOT: Color = Color(0.16, 0.12, 0.06, 0.95)
 
 
+## Every text helper takes the UNSCALED font size and the English text: it translates the text (Loc.t), swaps in the
+## Persian-capable font and scales the size when the game is in Persian. Callers never convert anything themselves.
 static func text_width(font: Font, text: String, font_size: int) -> float:
-	return font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1.0, font_size).x
+	return _raw_width(LOC.pick(font), LOC.t(text), LOC.fs(font_size))
+
+
+static func _raw_width(font: Font, text: String, size: int) -> float:
+	return font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1.0, size).x
+
+
+static func _raw_shadow(ci: CanvasItem, font: Font, pos: Vector2, text: String, size: int, color: Color) -> void:
+	ci.draw_string(font, pos + Vector2(1.5, 1.5), text, HORIZONTAL_ALIGNMENT_LEFT, -1.0, size, Color(0.0, 0.0, 0.0, color.a * 0.75))
+	ci.draw_string(font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1.0, size, color)
 
 
 ## Text with a soft drop shadow; pos is the left end of the baseline.
 static func shadow(ci: CanvasItem, font: Font, pos: Vector2, text: String, font_size: int, color: Color) -> void:
-	ci.draw_string(font, pos + Vector2(1.5, 1.5), text, HORIZONTAL_ALIGNMENT_LEFT, -1.0, font_size, Color(0.0, 0.0, 0.0, color.a * 0.75))
-	ci.draw_string(font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1.0, font_size, color)
+	_raw_shadow(ci, LOC.pick(font), pos, LOC.t(text), LOC.fs(font_size), color)
 
 
 ## Text centred on x (baseline y).
 static func centered(ci: CanvasItem, font: Font, text: String, x: float, y: float, font_size: int, color: Color) -> void:
-	var w: float = text_width(font, text, font_size)
-	shadow(ci, font, Vector2(x - w * 0.5, y), text, font_size, color)
+	var f: Font = LOC.pick(font)
+	var s: String = LOC.t(text)
+	var sz: int = LOC.fs(font_size)
+	_raw_shadow(ci, f, Vector2(x - _raw_width(f, s, sz) * 0.5, y), s, sz, color)
 
 
 ## Text ending at x (baseline y).
 static func right(ci: CanvasItem, font: Font, text: String, x: float, y: float, font_size: int, color: Color) -> void:
-	var w: float = text_width(font, text, font_size)
-	shadow(ci, font, Vector2(x - w, y), text, font_size, color)
+	var f: Font = LOC.pick(font)
+	var s: String = LOC.t(text)
+	var sz: int = LOC.fs(font_size)
+	_raw_shadow(ci, f, Vector2(x - _raw_width(f, s, sz), y), s, sz, color)
+
+
+## One line of a paragraph that is `w` wide starting at x: left-aligned in English, right-aligned in Persian.
+static func para_line(ci: CanvasItem, font: Font, x: float, y: float, w: float, text: String, font_size: int, color: Color) -> void:
+	if LOC.is_fa():
+		right(ci, font, text, x + w, y, font_size, color)
+	else:
+		shadow(ci, font, Vector2(x, y), text, font_size, color)
 
 
 static func spaced_width(font: Font, text: String, font_size: int, spacing: float) -> float:
+	var f: Font = LOC.pick(font)
+	var s: String = LOC.t(text)
+	var sz: int = LOC.fs(font_size)
+	if LOC.has_fa(s):
+		return _raw_width(f, s, sz)
 	var total: float = 0.0
-	for i in text.length():
-		total += text_width(font, text.substr(i, 1), font_size) + spacing
+	for i in s.length():
+		total += _raw_width(f, s.substr(i, 1), sz) + spacing
 	return maxf(0.0, total - spacing)
 
 
 ## Big letter-spaced text centred on `center` (baseline y), the way titles and banners are drawn.
+## Persian letters join each other, so Persian text is drawn whole, without spacing.
 static func spaced(ci: CanvasItem, font: Font, text: String, center: Vector2, font_size: int, color: Color, spacing: float) -> void:
+	var f: Font = LOC.pick(font)
+	var s: String = LOC.t(text)
+	var sz: int = LOC.fs(font_size)
+	if LOC.has_fa(s):
+		_raw_shadow(ci, f, Vector2(center.x - _raw_width(f, s, sz) * 0.5, center.y), s, sz, color)
+		return
 	var x: float = center.x - spaced_width(font, text, font_size, spacing) * 0.5
-	for i in text.length():
-		var ch: String = text.substr(i, 1)
-		shadow(ci, font, Vector2(x, center.y), ch, font_size, color)
-		x += text_width(font, ch, font_size) + spacing
+	for i in s.length():
+		var ch: String = s.substr(i, 1)
+		_raw_shadow(ci, f, Vector2(x, center.y), ch, sz, color)
+		x += _raw_width(f, ch, sz) + spacing
 
 
-## Greedy word wrap. Explicit "\n" starts a new line. Returns an Array of Strings.
+## Greedy word wrap. Explicit "\n" starts a new line. The text is translated first, so the lines are already in the
+## current language. Returns an Array of Strings.
 static func wrap(font: Font, text: String, font_size: int, max_w: float) -> Array:
+	var f: Font = LOC.pick(font)
+	var sz: int = LOC.fs(font_size)
 	var out: Array = []
 	var paragraphs: PackedStringArray = text.split("\n", true)
 	for para in paragraphs:
 		var line: String = ""
-		var words: PackedStringArray = para.split(" ", false)
+		var words: PackedStringArray = LOC.t(para).split(" ", false)
 		for w in words:
 			var trial: String = w if line == "" else line + " " + w
-			if line != "" and text_width(font, trial, font_size) > max_w:
+			if line != "" and _raw_width(f, trial, sz) > max_w:
 				out.append(line)
 				line = w
 			else:

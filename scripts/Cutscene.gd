@@ -20,6 +20,7 @@ extends Node
 signal finished
 
 const UI = preload("res://scripts/Ui.gd")
+const LOC = preload("res://scripts/Loc.gd")
 
 const PH_IDLE: int = 0
 const PH_PRE: int = 1
@@ -482,7 +483,7 @@ func _draw_subtitle(font: Font, sz: Vector2, bar_h: float) -> void:
 		y0 = sz.y - bar_h * 0.5 - total_h * 0.5 + float(fs) * 0.9
 	if _speaker != "":
 		var sp: Color = Color(UI.GOLD.r, UI.GOLD.g, UI.GOLD.b, _text_a)
-		UI.centered(_ui, font, _speaker.to_upper(), sz.x * 0.5, y0 - lh * 0.9, int(float(fs) * 0.72), sp)
+		UI.centered(_ui, font, LOC.up(_speaker), sz.x * 0.5, y0 - lh * 0.9, int(float(fs) * 0.72), sp)
 	var ink: Color = Color(UI.INK.r, UI.INK.g, UI.INK.b, _text_a)
 	for i in lines.size():
 		UI.centered(_ui, font, str(lines[i]), sz.x * 0.5, y0 + lh * float(i), fs, ink)

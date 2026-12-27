@@ -9,6 +9,7 @@ extends Node
 signal ending_finished(ending: String)
 
 const DATA = preload("res://scripts/Data.gd")
+const LOC = preload("res://scripts/Loc.gd")
 
 const GOLD: Color = Color(1.0, 0.85, 0.45)
 const QUEST_ORDER: Array = ["embers", "huntsman", "iron", "purge", "crown"]
@@ -58,6 +59,7 @@ const THANKS_LINES: Dictionary = {
 const TUTORIAL: Array = [
 	{"id": "move", "text": "Use the LEFT THUMB to move", "limit": 40.0},
 	{"id": "look", "text": "Drag the RIGHT SIDE of the screen to turn the camera", "limit": 6.0},
+	{"id": "sprint", "text": "Tap SPRINT to run faster. Running, attacking and rolling all use stamina", "limit": 25.0},
 	{"id": "talk", "text": "Walk to Maren, the hooded keeper by the lantern, and press USE to talk", "limit": 100.0},
 	{"id": "attack", "text": "Tap ATTACK to swing your blade. Tap again to chain a combo", "limit": 60.0},
 	{"id": "dodge", "text": "DODGE rolls through attacks. It costs stamina, so do not spam it", "limit": 60.0},
@@ -176,7 +178,7 @@ func _check_quests() -> void:
 			var q: Dictionary = QUESTS[id]
 			if id == "crown":
 				continue
-			Game.toast("OBJECTIVE COMPLETE: " + str(q["title"]) + " - return to " + _npc_name(str(q["giver"])), GOLD)
+			Game.toast(LOC.f("OBJECTIVE COMPLETE: {0} - return to {1}", [str(q["title"]), _npc_name(str(q["giver"]))]), GOLD)
 
 
 func _on_lantern_lit(_id: String) -> void:
@@ -460,7 +462,7 @@ func _accept(id: String) -> Dictionary:
 	if q.has("kind"):
 		Game.quest_progress[id + "_base"] = Game.kill_count(str(q["kind"]))
 	_announced.erase(id)
-	Game.toast("QUEST ACCEPTED: " + str(q["title"]), GOLD)
+	Game.toast(LOC.f("QUEST ACCEPTED: {0}", [str(q["title"])]), GOLD)
 	Game.sfx("quest", -3.0)
 	var lines: Array = ACCEPT_LINES.get(id, [])
 	return _conv(str(q["giver"]), lines, [], true)
@@ -481,7 +483,7 @@ func _turn_in(id: String) -> Dictionary:
 	elif id == "purge":
 		Game.add_corruption(-30.0)
 	Game.banner("QUEST COMPLETE", GOLD)
-	Game.toast(str(q["title"]) + ": " + str(q["reward"]), GOLD)
+	Game.toast(LOC.f("{0}: {1}", [str(q["title"]), str(q["reward"])]), GOLD)
 	Game.sfx("quest", -1.0)
 	var giver: String = str(q["giver"])
 	var next: Dictionary = conversation(giver)
@@ -699,6 +701,11 @@ func _tick_tutorial(delta: float) -> void:
 		done = d.length() > 4.0
 	elif id == "look" or id == "rest":
 		done = false
+	elif id == "sprint":
+		var running: bool = bool(pl.call("is_sprinting"))
+		if running:
+			_tut_seen = true
+		done = _tut_seen and not running
 	elif id == "talk":
 		done = Game.has_flag("met_maren")
 	elif id == "attack":

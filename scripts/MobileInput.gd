@@ -4,14 +4,17 @@ extends Node
 ## Touch (landscape):
 ##   left half of the screen -> floating joystick (move)
 ##   right half, empty area  -> drag to turn the camera (a quick flick switches the lock-on target)
-##   ATTACK / HEAVY / DODGE / LOCK / FLASK / BLIGHT circles -> right side (work together with the joystick)
+##   ATTACK / HEAVY / DODGE / LOCK / FLASK / BLIGHT / SPRINT circles -> right side (work together with the joystick)
+##   SPRINT switches running on and off; it also stops by itself when the joystick is let go
 ##   USE appears next to them when there is something to interact with (lantern, person, pickup, gate)
 ##   MENU (top right) opens the pause menu
 ## Desktop testing: WASD / arrows move, Q / E turn the camera, J or Space = attack, H = heavy,
-##   K or Shift = dodge roll, F or Tab = lock on, R = flask, B = Blight Surge, G = use, Esc or P = menu.
+##   K = dodge roll, hold Shift = sprint, F or Tab = lock on, R = flask, B = Blight Surge, G = use, Esc or P = menu.
 ##
 ## Touches are tracked by finger index and hit-tested by hand, so several fingers
 ## work together (a Button node only reacts to the first finger).
+
+const LOC = preload("res://scripts/Loc.gd")
 
 signal attack_pressed
 signal heavy_pressed
@@ -32,16 +35,18 @@ const BTN_FLASK: int = 4
 const BTN_BLIGHT: int = 5
 const BTN_INTERACT: int = 6
 const BTN_MENU: int = 7
+const BTN_SPRINT: int = 8
 ## [distance from the right edge, distance from the bottom edge (the top edge for MENU), radius, label]
 const BUTTONS: Array = [
 	[118.0, 132.0, 72.0, "ATTACK"],
 	[128.0, 292.0, 52.0, "HEAVY"],
 	[282.0, 92.0, 58.0, "DODGE"],
-	[292.0, 232.0, 44.0, "LOCK"],
+	[128.0, 420.0, 40.0, "LOCK"],
 	[448.0, 80.0, 40.0, "FLASK"],
 	[420.0, 190.0, 40.0, "BLIGHT"],
 	[440.0, 304.0, 50.0, "USE"],
 	[46.0, 46.0, 28.0, "MENU"],
+	[292.0, 232.0, 46.0, "SPRINT"],
 ]
 
 ## Radians of camera turn per pixel of finger drag.
@@ -62,6 +67,9 @@ var flask_max: int = 0
 var blight_charge: float = 1.0
 var blight_on: bool = false
 var interact_label: String = ""
+var sprint_tired: bool = false
+## The SPRINT button is switched on.
+var sprint_on: bool = false
 
 var _touch_move: Vector2 = Vector2.ZERO
 var _look_delta: Vector2 = Vector2.ZERO
@@ -69,7 +77,7 @@ var _joy_index: int = -1
 var _joy_origin: Vector2 = Vector2.ZERO
 var _joy_pos: Vector2 = Vector2.ZERO
 var _look_index: int = -1
-var _btn_finger: Array = [-1, -1, -1, -1, -1, -1, -1, -1]
+var _btn_finger: Array = [-1, -1, -1, -1, -1, -1, -1, -1, -1]
 var _ui: Control
 var _pulse: float = 0.0
 
@@ -101,8 +109,18 @@ func set_enabled(on: bool) -> void:
 		_touch_move = Vector2.ZERO
 		_look_delta = Vector2.ZERO
 		move_vector = Vector2.ZERO
+		sprint_on = false
 		for i in _btn_finger.size():
 			_btn_finger[i] = -1
+
+
+## True while Kael should run: the SPRINT button is on, or Shift is held on a keyboard.
+func sprint_wanted() -> bool:
+	return enabled and (sprint_on or Input.is_physical_key_pressed(KEY_SHIFT))
+
+
+func cancel_sprint() -> void:
+	sprint_on = false
 
 
 func set_buttons_visible(on: bool) -> void:
@@ -173,7 +191,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		attack_pressed.emit()
 	elif code == KEY_H:
 		heavy_pressed.emit()
-	elif code == KEY_K or code == KEY_SHIFT:
+	elif code == KEY_K:
 		dodge_pressed.emit()
 	elif code == KEY_F or code == KEY_TAB:
 		lock_pressed.emit()
@@ -242,6 +260,9 @@ func _emit_button(i: int) -> void:
 		interact_pressed.emit()
 	elif i == BTN_MENU:
 		menu_pressed.emit()
+	elif i == BTN_SPRINT:
+		if not sprint_tired:
+			sprint_on = not sprint_on
 
 
 func _viewport_size() -> Vector2:
@@ -303,6 +324,14 @@ func _draw_button(i: int) -> void:
 			ink = Color(0.8, 0.55, 1.0, 0.9)
 		else:
 			ink = Color(1.0, 1.0, 1.0, 0.35)
+	elif i == BTN_SPRINT:
+		if sprint_tired:
+			ring = Color(0.9, 0.35, 0.25, 0.35 + 0.25 * sin(_pulse * 7.0))
+			ink = Color(1.0, 0.6, 0.5, 0.45)
+		elif sprint_on:
+			fill_alpha = 0.34
+			ring = Color(1.0, 0.82, 0.45, 0.95)
+			ink = Color(1.0, 0.9, 0.65, 1.0)
 	elif i == BTN_INTERACT:
 		fill_alpha = 0.3 + 0.12 * sin(_pulse * 5.0)
 		ring = Color(1.0, 0.86, 0.5, 0.9)
@@ -331,19 +360,22 @@ func _draw_button(i: int) -> void:
 		_icon_blight(icon_center, radius, ink)
 	elif i == BTN_MENU:
 		_icon_menu(center, radius, ink)
+	elif i == BTN_SPRINT:
+		_icon_sprint(icon_center, radius, ink)
 
-	var font: Font = ThemeDB.fallback_font
+	var font: Font = LOC.pick(ThemeDB.fallback_font)
 	if font == null:
 		return
 	if i == BTN_FLASK:
-		var count_text: String = str(flask_count)
+		var count_text: String = LOC.n(flask_count)
 		var cs: Vector2 = font.get_string_size(count_text, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 22)
 		_ui.draw_string(font, center + Vector2(-cs.x * 0.5, radius * 0.18), count_text, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 22, ink)
 	if i == BTN_MENU:
 		return
-	var font_size: int = 15 if radius >= 48.0 else 13
+	var font_size: int = LOC.fs(15 if radius >= 48.0 else 13)
 	if i == BTN_INTERACT:
-		font_size = 18
+		font_size = LOC.fs(18)
+	label = LOC.t(label)
 	var text_size: Vector2 = font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1.0, font_size)
 	var text_y: float = radius * 0.66
 	if i == BTN_INTERACT:
@@ -360,6 +392,13 @@ func _icon_sword(c: Vector2, r: float, ink: Color, width: float) -> void:
 	var perp: Vector2 = Vector2(-dir.y, dir.x)
 	var crossbar: Vector2 = hilt + dir * (0.16 * r)
 	_ui.draw_line(crossbar - perp * 0.2 * r, crossbar + perp * 0.2 * r, ink, width)
+
+
+func _icon_sprint(c: Vector2, r: float, ink: Color) -> void:
+	# two chevrons pointing forward
+	for k in 2:
+		var x: float = c.x + (float(k) - 0.75) * r * 0.34
+		_ui.draw_polyline(PackedVector2Array([Vector2(x, c.y - r * 0.3), Vector2(x + r * 0.3, c.y), Vector2(x, c.y + r * 0.3)]), ink, 4.5)
 
 
 func _icon_roll(c: Vector2, r: float, ink: Color) -> void:

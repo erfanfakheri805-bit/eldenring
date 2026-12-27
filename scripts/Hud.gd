@@ -7,6 +7,7 @@ signal respawn_requested
 
 const UI = preload("res://scripts/Ui.gd")
 const DATA = preload("res://scripts/Data.gd")
+const LOC = preload("res://scripts/Loc.gd")
 
 const TOAST_LIFE: float = 3.6
 const MAX_TOASTS: int = 4
@@ -283,7 +284,13 @@ func _draw_bars(font: Font) -> void:
 	var stam_color: Color = Color(0.3, 0.75, 0.38)
 	if float(_player.stamina) <= 0.5:
 		stam_color = Color(0.75, 0.3, 0.2)
+	var spent: bool = bool(_player.call("is_exhausted"))
+	if spent:
+		stam_color = Color(0.85, 0.45, 0.22)
 	UI.bar(self, Rect2(x, sy, sw, 10.0), _stam_ratio, stam_color)
+	if spent:
+		# out of breath: the bar pulses until Kael can run again
+		draw_rect(Rect2(x - 2.0, sy - 2.0, sw + 4.0, 14.0), Color(1.0, 0.45, 0.25, 0.45 + 0.35 * sin(_clock * 9.0)), false, 2.0)
 	# Corruption: a thin purple bar with ticks at the tier borders
 	var cy: float = sy + 20.0
 	var cw: float = w * 0.6
@@ -343,7 +350,7 @@ func _draw_top_right(font: Font) -> void:
 		UI.right(self, font, "LOST: " + UI.thousands(Game.lost_ash), rx, y, 14, Color(0.9, 0.45, 0.4, 0.8))
 		y += 18.0
 	if _dn != null and is_instance_valid(_dn):
-		var clock_text: String = "%s  %s" % [str(_dn.call("phase_name")), str(_dn.call("clock_text"))]
+		var clock_text: String = "%s  %s" % [LOC.t(str(_dn.call("phase_name"))), str(_dn.call("clock_text"))]
 		UI.right(self, font, clock_text, rx, y, 14, Color(1.0, 1.0, 1.0, 0.55))
 		y += 18.0
 	if bool(Game.settings.get("fps", true)):
@@ -443,7 +450,7 @@ func _draw_boss_bar(font: Font) -> void:
 	var w: float = minf(size.x * 0.46, 620.0)
 	var x: float = size.x * 0.5 - w * 0.5
 	var y: float = size.y - 64.0
-	UI.centered(self, font, str(boss.get("display_name")).to_upper(), size.x * 0.5, y - 10.0, 19, Color(0.95, 0.9, 0.8))
+	UI.centered(self, font, LOC.up(str(boss.get("display_name"))), size.x * 0.5, y - 10.0, 19, Color(0.95, 0.9, 0.8))
 	UI.bar(self, Rect2(x, y, w, 14.0), ratio, Color(0.72, 0.09, 0.12), _boss_trail)
 	draw_rect(Rect2(x, y, w * ratio, 4.0), Color(0.95, 0.35, 0.35, 0.4))
 	draw_rect(Rect2(x - 3.0, y - 3.0, w + 6.0, 20.0), Color(UI.GOLD_DIM.r, UI.GOLD_DIM.g, UI.GOLD_DIM.b, 0.8), false, 1.5)
@@ -469,8 +476,8 @@ func _draw_region(font: Font) -> void:
 		return
 	var a: float = clampf((REGION_LIFE - _region_t) / 0.9, 0.0, 1.0) * clampf(_region_t / 1.2, 0.0, 1.0)
 	var c: Vector2 = Vector2(size.x * 0.5, size.y * 0.37)
-	UI.spaced(self, font, _region.to_upper(), c, 32, Color(0.95, 0.9, 0.78, a), 8.0)
-	var w: float = UI.spaced_width(font, _region.to_upper(), 32, 8.0)
+	UI.spaced(self, font, LOC.up(_region), c, 32, Color(0.95, 0.9, 0.78, a), 8.0)
+	var w: float = UI.spaced_width(font, LOC.up(_region), 32, 8.0)
 	draw_line(Vector2(c.x - w * 0.4, c.y + 14.0), Vector2(c.x + w * 0.4, c.y + 14.0), Color(UI.GOLD.r, UI.GOLD.g, UI.GOLD.b, a * 0.6), 2.0)
 
 

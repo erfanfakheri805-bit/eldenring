@@ -1,6 +1,7 @@
 extends CharacterBody3D
-## Kael, the hunter. Souls-like third-person combat: three-hit light combo, heavy attack, dodge roll with
-## invulnerability frames, stamina, lock-on, healing flask, Blight Surge and an orbit camera with collision.
+## Kael, the hunter. Souls-like third-person combat: four-hit light combo, heavy attack, sprint / roll / backstep
+## attacks, sprint, dodge roll with invulnerability frames, stamina, lock-on, healing flask, Blight Surge and an
+## orbit camera with collision.
 ## The body is Humanoid.gd (code-built, animated from the poses in Anims.gd), so no art files are needed.
 ##
 ## Physics layers: 1 = world, 2 = player, 4 = enemies. There is no physics floor: the ground is analytic
@@ -21,6 +22,11 @@ const MASK_ROLL: int = 1
 const RUN_SPEED: float = 5.4
 const LOCK_SPEED: float = 4.2
 const EXPLORE_BOOST: float = 1.3
+const SPRINT_SPEED: float = 9.0
+const SPRINT_DRAIN: float = 13.0         # stamina per second while sprinting
+const SPRINT_RECOVER: float = 22.0       # stamina needed to sprint again after running out
+const CAM_FOV: float = 62.0
+const CAM_FOV_SPRINT: float = 71.0
 const ACCEL: float = 40.0
 const TURN_SPEED: float = 13.0
 const ROLL_COST: float = 16.0
@@ -106,6 +112,10 @@ var _calm: bool = true
 var _calm_cd: float = 0.0
 var _interact_cd: float = 0.0
 var _step_dist: float = 0.0
+var _sprinting: bool = false
+var _exhausted: bool = false
+var _sprint_idle: float = 0.0
+var _sprint_ran: bool = false
 
 
 func _ready() -> void:
@@ -156,6 +166,15 @@ func current_attack() -> String:
 	if state == State.ATTACK:
 		return _atk_name
 	return ""
+
+
+func is_sprinting() -> bool:
+	return _sprinting
+
+
+## Ran out of stamina while sprinting: no sprinting until it recovers a little.
+func is_exhausted() -> bool:
+	return _exhausted
 
 
 func try_attack() -> void:
@@ -252,6 +271,7 @@ func full_restore() -> void:
 func set_frozen(on: bool) -> void:
 	frozen = on
 	if on:
+		_stop_sprint()
 		_buffer = ""
 		lock_target = null
 		if state != State.DEAD and state != State.REST:
@@ -283,6 +303,7 @@ func restore_camera() -> void:
 func begin_rest(face_pos: Vector3) -> void:
 	if is_dead:
 		return
+	_stop_sprint()
 	state = State.REST
 	_rest_rising = false
 	_rest_t = 0.0
@@ -328,6 +349,8 @@ func respawn(pos: Vector3, yaw: float) -> void:
 	health = max_health
 	stamina = max_stamina
 	_hurt_iframes = 1.5
+	_exhausted = false
+	_stop_sprint()
 	if _vis != null:
 		_vis.stop_action()
 		_vis.set_trail(false)
@@ -427,7 +450,7 @@ func _build_camera() -> void:
 	_cam_rig.add_child(_cam_pitch)
 
 	_camera = Camera3D.new()
-	_camera.fov = 62.0
+	_camera.fov = CAM_FOV
 	_camera.near = 0.12
 	_camera.far = 150.0
 	_camera.position = Vector3(0.0, 0.0, CAM_DIST_FREE)
@@ -619,6 +642,8 @@ func _physics_process(delta: float) -> void:
 	_tick_buffer(delta)
 	_tick_interact(delta)
 	_tick_calm(delta)
+	if state != State.FREE:
+		_sprinting = false
 	match state:
 		State.FREE:
 			_state_free(delta)
@@ -632,6 +657,7 @@ func _physics_process(delta: float) -> void:
 			_state_drink(delta)
 		State.BLIGHT:
 			_state_blight(delta)
+	_tick_body_language(delta)
 	_move_body(delta)
 
 
@@ -695,9 +721,12 @@ func _face_point(p: Vector3, speed: float, delta: float) -> void:
 func _state_free(delta: float) -> void:
 	var want: Vector3 = _input_world()
 	var locked: bool = _lock_valid()
+	_tick_sprint(want, delta)
 	var top_speed: float = LOCK_SPEED if locked else RUN_SPEED
 	if _calm and not locked:
 		top_speed *= EXPLORE_BOOST
+	if _sprinting:
+		top_speed = SPRINT_SPEED
 	if _in_water:
 		top_speed *= 0.7
 	if surge_t > 0.0:
@@ -706,7 +735,7 @@ func _state_free(delta: float) -> void:
 	hv = hv.move_toward(want * top_speed, ACCEL * delta)
 	velocity.x = hv.x
 	velocity.z = hv.z
-	if locked:
+	if locked and not _sprinting:
 		_face_point(lock_target.global_position, TURN_SPEED, delta)
 	elif want.length() > 0.1:
 		var target_yaw: float = atan2(-want.x, -want.z)
@@ -714,14 +743,64 @@ func _state_free(delta: float) -> void:
 	var speed: float = hv.length()
 	if _vis != null:
 		var dir: float = 1.0
+		var side: float = 0.0
 		if speed > 0.2:
 			var fwd: Vector3 = -global_transform.basis.z
+			var right: Vector3 = global_transform.basis.x
 			dir = fwd.dot(hv / speed)
-		_vis.set_locomotion(minf(speed / RUN_SPEED, 1.15), dir)
+			side = right.dot(hv / speed)
+		_vis.set_locomotion(speed / RUN_SPEED, dir, side)
 	_step_dist += speed * delta
-	if _step_dist > 1.9:
+	if _step_dist > (2.4 if _sprinting else 1.9):
 		_step_dist = 0.0
 		_footstep()
+		if _sprinting and not _in_water:
+			Fx.burst("dust", global_position + Vector3(0.0, 0.1, 0.0), Vector3.UP)
+
+
+## The run button: drains stamina while Kael runs; running out stops it until stamina recovers. Letting go of the
+## stick ends the run (a tap while standing still waits a moment for the stick).
+func _tick_sprint(want: Vector3, delta: float) -> void:
+	if _exhausted and stamina >= SPRINT_RECOVER:
+		_exhausted = false
+	var wanted: bool = MobileInput.sprint_wanted()
+	var moving: bool = want.length() > 0.35
+	if wanted and not moving:
+		_sprint_idle += delta
+		if _sprint_idle > (0.25 if _sprint_ran else 1.5):
+			MobileInput.cancel_sprint()
+	else:
+		_sprint_idle = 0.0
+	if not wanted:
+		_sprint_ran = false
+	_sprinting = wanted and moving and not _exhausted and stamina > 0.0
+	if _sprinting:
+		_sprint_ran = true
+		stamina = maxf(0.0, stamina - SPRINT_DRAIN * delta)
+		_stam_delay = maxf(_stam_delay, 0.4)
+		if stamina <= 0.0:
+			_exhausted = true
+			_sprinting = false
+			_stam_delay = 1.3
+			MobileInput.cancel_sprint()
+
+
+func _stop_sprint() -> void:
+	_sprinting = false
+	_sprint_ran = false
+	_sprint_idle = 0.0
+	MobileInput.cancel_sprint()
+
+
+## Carry pose out of combat, heavy breathing when low on stamina, wider view while sprinting.
+func _tick_body_language(delta: float) -> void:
+	if _vis != null:
+		var calm_pose: bool = _calm and not _lock_valid() and surge_t <= 0.0 and state == State.FREE
+		_vis.set_carry(1.0 if calm_pose else 0.0)
+		var spent: float = clampf(1.0 - stamina / maxf(max_stamina * 0.5, 1.0), 0.0, 1.0)
+		_vis.set_exertion(1.0 if _exhausted else spent)
+	if _camera != null and not cinematic:
+		_camera.fov = lerpf(_camera.fov, CAM_FOV_SPRINT if _sprinting else CAM_FOV, minf(delta * 5.0, 1.0))
 
 
 func _footstep() -> void:
@@ -796,14 +875,25 @@ func _do_action(kind: String) -> void:
 	elif kind == "blight":
 		_start_blight()
 	else:
-		_start_attack(_next_light())
+		_start_attack(_pick_light())
+
+
+## Light button: after a roll / backstep or out of a sprint it gives the matching special attack.
+func _pick_light() -> String:
+	if state == State.ROLL:
+		_combo_step = 1              # the follow-up continues with the second cut
+		return "backatk" if _roll_back else "rollatk"
+	if state == State.FREE and _sprinting:
+		_combo_step = 1
+		return "sprint"
+	return _next_light()
 
 
 func _next_light() -> String:
 	var step: int = 0
 	if state == State.ATTACK or _combo_grace > 0.0:
 		step = _combo_step
-	_combo_step = (step + 1) % 3
+	_combo_step = (step + 1) % 4
 	return "light" + str(step + 1)
 
 
@@ -882,7 +972,9 @@ func _pick_attack_yaw() -> float:
 
 func _start_attack(kind: String) -> void:
 	var d: Dictionary = ANIMS.PLAYER_ATTACKS[kind]
+	_stop_sprint()
 	_spend_stamina(float(d["stam"]))
+	collision_mask = MASK_NORMAL
 	state = State.ATTACK
 	_atk_name = kind
 	_atk_t = 0.0
@@ -890,10 +982,34 @@ func _start_attack(kind: String) -> void:
 	if kind == "heavy":
 		_combo_step = 0
 	rotation.y = _pick_attack_yaw()
-	_vis_play(kind)
-	Game.sfx("swing_heavy" if kind == "heavy" else "swing", -5.0)
+	_vis_play(str(d["anim"]))
+	Game.sfx("swing_heavy" if _is_big_attack(kind) else "swing", -5.0)
 	if _vis != null:
 		_vis.set_locomotion(0.0, 1.0)
+
+
+func _is_big_attack(kind: String) -> bool:
+	return kind == "heavy" or kind == "light4" or kind == "sprint"
+
+
+## Forward speed of the body at time t of an attack: the steps inside the animation ([[time, m/s], ...]).
+func _root_speed(rm: Array, t: float) -> float:
+	var n: int = rm.size()
+	if n == 0:
+		return 0.0
+	var first: Array = rm[0]
+	var t0: float = float(first[0])
+	if t <= t0:
+		if t0 > 0.0:
+			return float(first[1]) * maxf(t, 0.0) / t0
+		return float(first[1])
+	for i in range(1, n):
+		var b: Array = rm[i]
+		if t <= float(b[0]):
+			var a: Array = rm[i - 1]
+			return lerpf(float(a[1]), float(b[1]), (t - float(a[0])) / maxf(float(b[0]) - float(a[0]), 0.000001))
+	var last: Array = rm[n - 1]
+	return float(last[1])
 
 
 func _state_attack(delta: float) -> void:
@@ -902,10 +1018,8 @@ func _state_attack(delta: float) -> void:
 	var h0: float = float(d["hit_start"])
 	var h1: float = float(d["hit_end"])
 	var fwd: Vector3 = -global_transform.basis.z
-	var speed: float = 0.0
-	if _atk_t >= h0 - 0.1 and _atk_t <= h1:
-		speed = float(d["lunge"])
-	var hv: Vector3 = Vector3(velocity.x, 0.0, velocity.z).move_toward(fwd * speed, 60.0 * delta)
+	var speed: float = _root_speed(d["rm"], _atk_t)
+	var hv: Vector3 = Vector3(velocity.x, 0.0, velocity.z).move_toward(fwd * speed, 80.0 * delta)
 	velocity.x = hv.x
 	velocity.z = hv.z
 	if _vis != null:
@@ -923,7 +1037,7 @@ func _check_hits(d: Dictionary) -> void:
 	var reach: float = float(d["reach"])
 	var half_arc: float = deg_to_rad(float(d["arc"]) * 0.5)
 	var fwd: Vector3 = -global_transform.basis.z
-	var heavy: bool = _atk_name == "heavy"
+	var heavy: bool = _is_big_attack(_atk_name)
 	var hit_any: bool = false
 	var dmg_mult: float = _damage_mult()
 	for n in get_tree().get_nodes_in_group("enemy"):
@@ -1017,6 +1131,7 @@ func _is_invulnerable() -> bool:
 func _start_drink() -> void:
 	if Game.flasks <= 0:
 		return
+	_stop_sprint()
 	state = State.DRINK
 	_drink_t = 0.0
 	_drink_done = false
@@ -1047,6 +1162,7 @@ func _state_drink(delta: float) -> void:
 # ---- Blight Surge
 
 func _start_blight() -> void:
+	_stop_sprint()
 	state = State.BLIGHT
 	_blight_t = 0.0
 	_blight_fired = false
@@ -1119,21 +1235,40 @@ func _enter_stagger(big: bool, from_pos: Vector3) -> void:
 	collision_mask = MASK_NORMAL
 	_stagger_t = 0.0
 	_stagger_len = 0.95 if big else 0.4
+	_stop_sprint()
 	_buffer = ""
 	_combo_step = 0
 	_combo_grace = 0.0
 	if _vis != null:
 		_vis.set_trail(false)
 		_vis.set_locomotion(0.0, 1.0)
-	_vis_play("stagger" if big else "hit")
 	var away: Vector3 = global_position - from_pos
 	away.y = 0.0
-	if away.length() > 0.05:
+	var has_dir: bool = away.length() > 0.05
+	if has_dir:
 		away = away.normalized()
 		var push: float = 5.5 if big else 3.0
 		velocity.x = away.x * push
 		velocity.z = away.z * push
-		rotation.y = atan2(away.x, away.z)  # keep facing the attacker
+	if big:
+		if has_dir:
+			rotation.y = atan2(away.x, away.z)  # turn to face the attacker
+		_vis_play("stagger")
+	else:
+		_vis_play(_flinch_name(-away) if has_dir else "hit_f")
+
+
+## Which flinch to play for a blow coming from direction "to" (unit vector toward the attacker).
+func _flinch_name(to: Vector3) -> String:
+	var ahead: float = (-global_transform.basis.z).dot(to)
+	var right: float = global_transform.basis.x.dot(to)
+	if ahead < -0.7:
+		return "hit_b"
+	if right > 0.7:
+		return "hit_r"
+	if right < -0.7:
+		return "hit_l"
+	return "hit_f"
 
 
 func _state_stagger(delta: float) -> void:
@@ -1146,6 +1281,7 @@ func _state_stagger(delta: float) -> void:
 
 
 func _die(from_pos: Vector3) -> void:
+	_stop_sprint()
 	state = State.DEAD
 	is_dead = true
 	lock_target = null

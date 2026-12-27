@@ -2,15 +2,15 @@ extends Node
 ## Day and night. One day lasts 16 real minutes (Game.time_of_day: 0 = midnight, 0.25 = sunrise, 0.5 = noon,
 ## 0.75 = sunset). Drives the sky colours, the fog (tinted by the region Kael is in), the ambient light and the one
 ## and only directional light, which is the sun by day and the moon by night (a second light would cost too much on
-## phones). Stars and a soft moon appear after dark. The water takes the colour of the sky.
+## phones). Nights are bright and blue (v0.5.0): clearly moonlit, never black. Stars and a soft moon appear after dark. The water takes the colour of the sky.
 
 const DAY_SECONDS: float = 960.0
 const SUN_TILT: float = 0.35
 const BASE_FOG: float = 0.0155
 const STAR_COUNT: int = 280
 
-const NIGHT_TOP: Color = Color(0.012, 0.018, 0.05)
-const NIGHT_HOR: Color = Color(0.04, 0.06, 0.12)
+const NIGHT_TOP: Color = Color(0.04, 0.07, 0.17)
+const NIGHT_HOR: Color = Color(0.1, 0.15, 0.3)
 const DAY_TOP: Color = Color(0.22, 0.34, 0.54)
 const DAY_HOR: Color = Color(0.58, 0.63, 0.68)
 const TWI_TOP: Color = Color(0.16, 0.17, 0.32)
@@ -128,8 +128,8 @@ func _update_light() -> void:
 		sun.light_energy = 1.35 * smoothstep(0.02, 0.3, elev)
 	else:
 		sun.basis = Basis.looking_at(p, up)
-		sun.light_color = Color(0.52, 0.62, 1.0)
-		sun.light_energy = 0.4 * smoothstep(0.02, 0.3, -elev)
+		sun.light_color = Color(0.62, 0.72, 1.0)
+		sun.light_energy = 0.72 * smoothstep(0.02, 0.3, -elev)
 	if _moon != null:
 		var moon_dir: Vector3 = -p
 		_moon.visible = moon_dir.y > 0.04 and elev < 0.1
@@ -160,13 +160,14 @@ func _update_sky() -> void:
 	_sky_mat.ground_horizon_color = hor.darkened(0.15)
 	_sky_mat.ground_bottom_color = top.darkened(0.5)
 	# fog: the horizon colour, pulled toward the colour of the land Kael stands in
-	var land: Color = Color(_region_fog.r * (0.2 + 0.8 * day), _region_fog.g * (0.2 + 0.8 * day), _region_fog.b * (0.2 + 0.8 * day))
+	var land_k: float = 0.45 + 0.55 * day
+	var land: Color = Color(_region_fog.r * land_k, _region_fog.g * land_k, _region_fog.b * land_k)
 	var fog: Color = hor.lerp(land, 0.5)
 	environment.fog_light_color = fog
-	environment.fog_density = BASE_FOG * _region_mul * (1.0 + 0.25 * (1.0 - day))
-	var amb: Color = Color(0.1, 0.14, 0.28).lerp(Color(0.5, 0.55, 0.68), day).lerp(Color(0.55, 0.42, 0.45), twi * 0.5)
+	environment.fog_density = BASE_FOG * _region_mul * (1.0 + 0.12 * (1.0 - day))
+	var amb: Color = Color(0.22, 0.3, 0.5).lerp(Color(0.5, 0.55, 0.68), day).lerp(Color(0.55, 0.42, 0.45), twi * 0.5)
 	environment.ambient_light_color = amb
-	environment.ambient_light_energy = lerpf(0.62, 0.85, day)
+	environment.ambient_light_energy = lerpf(0.9, 0.85, day)
 	var world = Game.world
 	if world != null and is_instance_valid(world):
 		world.call("set_water_tint", hor.lerp(Color(0.1, 0.18, 0.2), 0.6))
